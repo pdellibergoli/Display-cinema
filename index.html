@@ -1,0 +1,696 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>HUD Cinema P2P - Meta Display</title>
+    <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+    <style>
+        :root {
+            --bg: #000000;
+            --surface: #0a0a0a;
+            --border: #222222;
+            --primary: #00e676;
+            --primary-dim: rgba(0, 230, 118, 0.15);
+            --accent: #2979ff;
+            --danger: #ff1744;
+            --text: #ffffff;
+            --text-muted: #888888;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            -webkit-tap-highlight-color: transparent;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        }
+
+        body {
+            background-color: var(--bg);
+            color: var(--text);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            overflow-x: hidden;
+        }
+
+        /* Role Selection Screen */
+        .screen {
+            display: none;
+            flex-direction: column;
+            min-height: 100vh;
+            padding: 20px;
+            max-width: 600px;
+            margin: 0 auto;
+            width: 100%;
+        }
+
+        .screen.active {
+            display: flex;
+        }
+
+        .header {
+            text-align: center;
+            padding: 16px 0 24px;
+            border-bottom: 1px solid var(--border);
+            margin-bottom: 24px;
+        }
+
+        .header h1 {
+            font-size: 1.4rem;
+            letter-spacing: 1px;
+            color: var(--primary);
+            text-transform: uppercase;
+        }
+
+        .header p {
+            font-size: 0.85rem;
+            color: var(--text-muted);
+            margin-top: 6px;
+        }
+
+        .role-cards {
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+            flex: 1;
+            justify-content: center;
+        }
+
+        .role-btn {
+            background: var(--surface);
+            border: 2px solid var(--border);
+            border-radius: 16px;
+            padding: 24px 20px;
+            color: var(--text);
+            text-align: left;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            display: flex;
+            align-items: center;
+            gap: 18px;
+        }
+
+        .role-btn:active, .role-btn:hover {
+            border-color: var(--primary);
+            background: var(--primary-dim);
+        }
+
+        .role-icon {
+            font-size: 2.2rem;
+            min-width: 48px;
+            text-align: center;
+        }
+
+        .role-info h2 {
+            font-size: 1.2rem;
+            margin-bottom: 4px;
+        }
+
+        .role-info span {
+            font-size: 0.85rem;
+            color: var(--text-muted);
+            line-height: 1.4;
+            display: block;
+        }
+
+        /* Common UI Elements */
+        .back-btn {
+            background: transparent;
+            border: 1px solid var(--border);
+            color: var(--text-muted);
+            padding: 8px 14px;
+            border-radius: 8px;
+            font-size: 0.85rem;
+            cursor: pointer;
+            align-self: flex-start;
+            margin-bottom: 16px;
+        }
+
+        .card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            padding: 18px;
+            margin-bottom: 16px;
+        }
+
+        .status-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 0.85rem;
+            padding: 6px 12px;
+            border-radius: 20px;
+            background: #111;
+            border: 1px solid var(--border);
+            margin-bottom: 16px;
+        }
+
+        .dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: var(--text-muted);
+        }
+
+        .dot.ready { background: var(--primary); box-shadow: 0 0 8px var(--primary); }
+        .dot.connecting { background: #ffab00; }
+        .dot.error { background: var(--danger); }
+
+        /* Sender (Smartphone) Styles */
+        .file-label {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            border: 2px dashed var(--border);
+            border-radius: 12px;
+            padding: 28px 16px;
+            text-align: center;
+            cursor: pointer;
+            transition: border-color 0.2s;
+        }
+
+        .file-label:hover {
+            border-color: var(--primary);
+        }
+
+        .file-label input {
+            display: none;
+        }
+
+        .pin-box {
+            text-align: center;
+            padding: 20px;
+            background: #050505;
+            border: 1px solid var(--primary);
+            border-radius: 12px;
+            margin: 16px 0;
+        }
+
+        .pin-box small {
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            font-size: 0.75rem;
+        }
+
+        .pin-code {
+            font-size: 3rem;
+            font-weight: 800;
+            letter-spacing: 10px;
+            color: var(--primary);
+            margin-top: 6px;
+            font-variant-numeric: tabular-nums;
+        }
+
+        video#localVideo {
+            width: 100%;
+            border-radius: 10px;
+            background: #000;
+            max-height: 220px;
+            margin-bottom: 12px;
+        }
+
+        .controls-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 10px;
+            margin-top: 10px;
+        }
+
+        .ctrl-btn {
+            background: #141414;
+            border: 1px solid var(--border);
+            color: var(--text);
+            padding: 14px 10px;
+            border-radius: 10px;
+            font-size: 0.95rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        .ctrl-btn:active {
+            background: var(--primary);
+            color: #000;
+        }
+
+        .seek-bar {
+            width: 100%;
+            margin: 12px 0;
+            accent-color: var(--primary);
+        }
+
+        /* Receiver (Meta Display Glasses) Styles */
+        .pin-display {
+            display: flex;
+            justify-content: center;
+            gap: 12px;
+            margin: 16px 0 24px;
+        }
+
+        .pin-digit {
+            width: 54px;
+            height: 64px;
+            border: 2px solid var(--border);
+            border-radius: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 2rem;
+            font-weight: 700;
+            color: var(--primary);
+            background: #050505;
+        }
+
+        .pin-digit.filled {
+            border-color: var(--primary);
+        }
+
+        .keypad {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 10px;
+            max-width: 340px;
+            margin: 0 auto;
+            width: 100%;
+        }
+
+        .key-btn {
+            background: #111111;
+            border: 1px solid var(--border);
+            color: var(--text);
+            font-size: 1.5rem;
+            font-weight: 600;
+            padding: 16px 0;
+            border-radius: 12px;
+            cursor: pointer;
+        }
+
+        .key-btn:active {
+            background: var(--primary);
+            color: #000;
+        }
+
+        .key-btn.action {
+            font-size: 1rem;
+            color: var(--primary);
+        }
+
+        .key-btn.clear {
+            font-size: 1rem;
+            color: var(--danger);
+        }
+
+        /* Fullscreen HUD Receiver Video */
+        #hudPlayerContainer {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: #000000;
+            z-index: 9999;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #hudPlayerContainer.active {
+            display: flex;
+        }
+
+        #remoteVideo {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            background: #000000;
+        }
+
+        .hud-overlay-controls {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 12px;
+            background: rgba(10, 10, 10, 0.85);
+            padding: 10px 16px;
+            border-radius: 30px;
+            border: 1px solid #333;
+            transition: opacity 0.3s;
+        }
+
+        .hud-overlay-controls.hidden {
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        .hud-mini-btn {
+            background: transparent;
+            border: none;
+            color: #fff;
+            font-size: 0.9rem;
+            font-weight: 600;
+            padding: 6px 12px;
+            cursor: pointer;
+        }
+
+        .note {
+            font-size: 0.8rem;
+            color: var(--text-muted);
+            line-height: 1.4;
+            margin-top: 12px;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- SCREEN 1: ROLE SELECTION -->
+    <div id="roleScreen" class="screen active">
+        <div class="header">
+            <h1>HUD Cinema P2P</h1>
+            <p>Streaming diretto Smartphone &rarr; Meta Display</p>
+        </div>
+
+        <div class="role-cards">
+            <button class="role-btn" onclick="startSender()">
+                <div class="role-icon">&#128241;</div>
+                <div class="role-info">
+                    <h2>Trasmetti da Smartphone</h2>
+                    <span>Seleziona un film locale (.mp4, .mkv, .webm) dal telefono e invialo agli occhiali.</span>
+                </div>
+            </button>
+
+            <button class="role-btn" onclick="startReceiver()">
+                <div class="role-icon">&#128083;</div>
+                <div class="role-info">
+                    <h2>Guarda su Meta Display</h2>
+                    <span>Inserisci il PIN a 4 cifre mostrato sul telefono per ricevere il flusso video su sfondo nero HUD.</span>
+                </div>
+            </button>
+        </div>
+    </div>
+
+    <!-- SCREEN 2: SENDER (SMARTPHONE) -->
+    <div id="senderScreen" class="screen">
+        <button class="back-btn" onclick="resetApp()">&larr; Cambia Modalit&agrave;</button>
+        
+        <div class="status-badge">
+            <span id="senderDot" class="dot connecting"></span>
+            <span id="senderStatus">Inizializzazione rete P2P...</span>
+        </div>
+
+        <div class="pin-box">
+            <small>Codice PIN da inserire sugli occhiali</small>
+            <div id="generatedPin" class="pin-code">----</div>
+        </div>
+
+        <div class="card">
+            <label class="file-label">
+                <strong style="color: var(--primary); font-size: 1.05rem;">+ Seleziona File Video dal Telefono</strong>
+                <span style="font-size: 0.8rem; color: var(--text-muted); margin-top: 6px;">MP4, WebM, MOV o MKV (H.264/AAC consigliato)</span>
+                <input type="file" id="videoFileInput" accept="video/*">
+            </label>
+        </div>
+
+        <div id="senderPlayerCard" class="card" style="display: none;">
+            <video id="localVideo" playsinline controls></video>
+            <input type="range" id="seekBar" class="seek-bar" value="0" min="0" max="100" step="0.1">
+            <div class="controls-grid">
+                <button class="ctrl-btn" onclick="skipVideo(-15)">-15s</button>
+                <button class="ctrl-btn" id="playPauseBtn" onclick="togglePlay()">Pausa</button>
+                <button class="ctrl-btn" onclick="skipVideo(15)">+15s</button>
+            </div>
+            <p class="note">Tieni questa scheda aperta e lo schermo acceso durante la visione sugli occhiali per evitare che il browser sospenda la trasmissione.</p>
+        </div>
+    </div>
+
+    <!-- SCREEN 3: RECEIVER (META DISPLAY GLASSES) -->
+    <div id="receiverScreen" class="screen">
+        <button class="back-btn" onclick="resetApp()">&larr; Cambia Modalit&agrave;</button>
+
+        <div class="status-badge">
+            <span id="receiverDot" class="dot"></span>
+            <span id="receiverStatus">Inserisci il PIN a 4 cifre del telefono</span>
+        </div>
+
+        <div class="pin-display">
+            <div class="pin-digit" id="d0"></div>
+            <div class="pin-digit" id="d1"></div>
+            <div class="pin-digit" id="d2"></div>
+            <div class="pin-digit" id="d3"></div>
+        </div>
+
+        <div class="keypad">
+            <button class="key-btn" onclick="pressKey('1')">1</button>
+            <button class="key-btn" onclick="pressKey('2')">2</button>
+            <button class="key-btn" onclick="pressKey('3')">3</button>
+            <button class="key-btn" onclick="pressKey('4')">4</button>
+            <button class="key-btn" onclick="pressKey('5')">5</button>
+            <button class="key-btn" onclick="pressKey('6')">6</button>
+            <button class="key-btn" onclick="pressKey('7')">7</button>
+            <button class="key-btn" onclick="pressKey('8')">8</button>
+            <button class="key-btn" onclick="pressKey('9')">9</button>
+            <button class="key-btn clear" onclick="clearPin()">Canc</button>
+            <button class="key-btn" onclick="pressKey('0')">0</button>
+            <button class="key-btn action" onclick="connectToSender()">Connetti</button>
+        </div>
+    </div>
+
+    <!-- FULLSCREEN HUD VIDEO RECEIVER -->
+    <div id="hudPlayerContainer" onclick="toggleHudControls()">
+        <video id="remoteVideo" autoplay playsinline></video>
+        <div id="hudControls" class="hud-overlay-controls">
+            <button class="hud-mini-btn" onclick="event.stopPropagation(); unmuteRemote()">&#128266; Attiva Audio</button>
+            <button class="hud-mini-btn" onclick="event.stopPropagation(); toggleZoom()">&#128269; Adatta/Zoom</button>
+            <button class="hud-mini-btn" style="color: var(--danger);" onclick="event.stopPropagation(); exitHud()">Esci</button>
+        </div>
+    </div>
+
+    <script>
+        const PREFIX = "hud-meta-cinema-";
+        let peer = null;
+        let currentCall = null;
+        let enteredPin = "";
+        let isZoomed = false;
+        let controlsTimeout = null;
+
+        function showScreen(id) {
+            document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+            document.getElementById(id).classList.add('active');
+        }
+
+        function resetApp() {
+            if (currentCall) {
+                currentCall.close();
+                currentCall = null;
+            }
+            if (peer) {
+                peer.destroy();
+                peer = null;
+            }
+            const localVid = document.getElementById('localVideo');
+            localVid.pause();
+            localVid.src = "";
+            document.getElementById('senderPlayerCard').style.display = 'none';
+            document.getElementById('hudPlayerContainer').classList.remove('active');
+            clearPin();
+            showScreen('roleScreen');
+        }
+
+        /* ================= SENDER LOGIC ================= */
+        function startSender() {
+            showScreen('senderScreen');
+            const pin = Math.floor(1000 + Math.random() * 9000).toString();
+            document.getElementById('generatedPin').textContent = pin;
+            setStatus('sender', 'connecting', 'Connessione al server di signaling...');
+
+            peer = new Peer(PREFIX + pin, {
+                debug: 1
+            });
+
+            peer.on('open', () => {
+                setStatus('sender', 'ready', 'Pronto! Seleziona un video e inserisci il PIN sugli occhiali.');
+            });
+
+            peer.on('connection', (conn) => {
+                setStatus('sender', 'ready', 'Occhiali collegati! Avvio stream video...');
+                conn.on('open', () => {
+                    streamVideoToPeer(conn.peer);
+                });
+            });
+
+            peer.on('error', (err) => {
+                setStatus('sender', 'error', 'Errore rete P2P: ' + err.type);
+            });
+        }
+
+        document.getElementById('videoFileInput').addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const url = URL.createObjectURL(file);
+            const localVid = document.getElementById('localVideo');
+            localVid.src = url;
+            document.getElementById('senderPlayerCard').style.display = 'block';
+            localVid.play().catch(() => {});
+        });
+
+        function streamVideoToPeer(remotePeerId) {
+            const localVid = document.getElementById('localVideo');
+            if (!localVid.src) {
+                setStatus('sender', 'connecting', 'Occhiali in attesa: seleziona un file video ora!');
+                localVid.onloadeddata = () => initiateCall(remotePeerId);
+                return;
+            }
+            initiateCall(remotePeerId);
+        }
+
+        function initiateCall(remotePeerId) {
+            const localVid = document.getElementById('localVideo');
+            const stream = localVid.captureStream ? localVid.captureStream() : localVid.mozCaptureStream();
+            if (currentCall) currentCall.close();
+            currentCall = peer.call(remotePeerId, stream);
+            setStatus('sender', 'ready', 'Trasmissione in corso verso Meta Display!');
+        }
+
+        const localVidEl = document.getElementById('localVideo');
+        const seekBar = document.getElementById('seekBar');
+
+        localVidEl.addEventListener('timeupdate', () => {
+            if (localVidEl.duration) {
+                seekBar.value = (localVidEl.currentTime / localVidEl.duration) * 100;
+            }
+        });
+
+        seekBar.addEventListener('input', () => {
+            if (localVidEl.duration) {
+                localVidEl.currentTime = (seekBar.value / 100) * localVidEl.duration;
+            }
+        });
+
+        function togglePlay() {
+            const btn = document.getElementById('playPauseBtn');
+            if (localVidEl.paused) {
+                localVidEl.play();
+                btn.textContent = 'Pausa';
+            } else {
+                localVidEl.pause();
+                btn.textContent = 'Play';
+            }
+        }
+
+        function skipVideo(seconds) {
+            localVidEl.currentTime = Math.max(0, Math.min(localVidEl.duration || 0, localVidEl.currentTime + seconds));
+        }
+
+        /* ================= RECEIVER LOGIC ================= */
+        function startReceiver() {
+            showScreen('receiverScreen');
+            clearPin();
+            setStatus('receiver', 'connecting', 'Preparazione ricevitore...');
+
+            peer = new Peer({ debug: 1 });
+
+            peer.on('open', () => {
+                setStatus('receiver', 'ready', 'Inserisci il PIN a 4 cifre del telefono');
+            });
+
+            peer.on('call', (call) => {
+                currentCall = call;
+                call.answer();
+                call.on('stream', (remoteStream) => {
+                    const remoteVid = document.getElementById('remoteVideo');
+                    remoteVid.srcObject = remoteStream;
+                    document.getElementById('hudPlayerContainer').classList.add('active');
+                    remoteVid.play().catch(() => {});
+                    autoHideHudControls();
+                });
+                call.on('close', () => {
+                    exitHud();
+                    setStatus('receiver', 'error', 'Trasmissione interrotta dal telefono.');
+                });
+            });
+
+            peer.on('error', (err) => {
+                setStatus('receiver', 'error', 'Connessione fallita: verifica il PIN.');
+            });
+        }
+
+        function pressKey(num) {
+            if (enteredPin.length < 4) {
+                enteredPin += num;
+                updatePinDisplay();
+                if (enteredPin.length === 4) {
+                    connectToSender();
+                }
+            }
+        }
+
+        function clearPin() {
+            enteredPin = "";
+            updatePinDisplay();
+        }
+
+        function updatePinDisplay() {
+            for (let i = 0; i < 4; i++) {
+                const el = document.getElementById('d' + i);
+                el.textContent = enteredPin[i] || '';
+                if (enteredPin[i]) el.classList.add('filled');
+                else el.classList.remove('filled');
+            }
+        }
+
+        function connectToSender() {
+            if (enteredPin.length !== 4 || !peer) return;
+            setStatus('receiver', 'connecting', 'Ricerca smartphone con PIN ' + enteredPin + '...');
+            const conn = peer.connect(PREFIX + enteredPin);
+            conn.on('open', () => {
+                setStatus('receiver', 'ready', 'Connesso! In attesa del flusso video...');
+            });
+        }
+
+        function unmuteRemote() {
+            const remoteVid = document.getElementById('remoteVideo');
+            remoteVid.muted = false;
+            remoteVid.volume = 1.0;
+            remoteVid.play();
+        }
+
+        function toggleZoom() {
+            const remoteVid = document.getElementById('remoteVideo');
+            isZoomed = !isZoomed;
+            remoteVid.style.objectFit = isZoomed ? 'cover' : 'contain';
+        }
+
+        function exitHud() {
+            document.getElementById('hudPlayerContainer').classList.remove('active');
+            const remoteVid = document.getElementById('remoteVideo');
+            remoteVid.srcObject = null;
+        }
+
+        function toggleHudControls() {
+            const ctrl = document.getElementById('hudControls');
+            ctrl.classList.toggle('hidden');
+            if (!ctrl.classList.contains('hidden')) {
+                autoHideHudControls();
+            }
+        }
+
+        function autoHideHudControls() {
+            clearTimeout(controlsTimeout);
+            controlsTimeout = setTimeout(() => {
+                document.getElementById('hudControls').classList.add('hidden');
+            }, 4000);
+        }
+
+        function setStatus(role, state, text) {
+            const dot = document.getElementById(role + 'Dot');
+            const label = document.getElementById(role + 'Status');
+            dot.className = 'dot ' + state;
+            label.textContent = text;
+        }
+    </script>
+</body>
+</html>
