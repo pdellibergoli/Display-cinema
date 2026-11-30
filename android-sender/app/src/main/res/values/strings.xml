@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HUD Cinema Sender</string>
+    <string name="notif_channel_name">Streaming Ray-Ban Display</string>
+    <string name="notif_channel_desc">Mantiene attivo lo streaming video verso gli occhiali Meta Ray-Ban Display anche a schermo spento.</string>
+</resources>

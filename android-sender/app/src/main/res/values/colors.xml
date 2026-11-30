@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_black">#000000</color>
+    <color name="surface">#0C0C0C</color>
+    <color name="surface_2">#161616</color>
+    <color name="border">#2A2A2A</color>
+    <color name="primary">#00E676</color>
+    <color name="primary_dim">#2600E676</color>
+    <color name="accent">#29B6F6</color>
+    <color name="warn">#FFAB00</color>
+    <color name="danger">#FF3D57</color>
+    <color name="text_primary">#FFFFFF</color>
+    <color name="text_muted">#9E9E9E</color>
+</resources>

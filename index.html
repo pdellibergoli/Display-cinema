@@ -3,19 +3,28 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>HUD Cinema P2P - Meta Display</title>
+    <meta name="theme-color" content="#000000">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black">
+    <title>HUD Cinema P2P - Meta Ray-Ban Display</title>
+    <link rel="icon" type="image/svg+xml" href="./icon.svg">
+    <link rel="manifest" href="./manifest.json">
     <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
     <style>
         :root {
             --bg: #000000;
-            --surface: #0a0a0a;
-            --border: #222222;
+            --surface: #0b0b0b;
+            --surface-2: #141414;
+            --border: #2a2a2a;
             --primary: #00e676;
-            --primary-dim: rgba(0, 230, 118, 0.15);
-            --accent: #2979ff;
-            --danger: #ff1744;
+            --primary-dim: rgba(0, 230, 118, 0.18);
+            --accent: #29b6f6;
+            --warn: #ffab00;
+            --danger: #ff3d57;
             --text: #ffffff;
-            --text-muted: #888888;
+            --text-muted: #9e9e9e;
+            --focus-ring: 3px solid #00e676;
+            --focus-glow: 0 0 16px rgba(0, 230, 118, 0.65);
         }
 
         * {
@@ -26,21 +35,38 @@
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         }
 
-        body {
+        html, body {
             background-color: var(--bg);
             color: var(--text);
             min-height: 100vh;
-            display: flex;
-            flex-direction: column;
+            width: 100%;
             overflow-x: hidden;
         }
 
-        /* Role Selection Screen */
+        body {
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* High-contrast focus styling for Meta Neural Band & Temple CapTouch D-pad */
+        button:focus,
+        button:focus-visible,
+        input:focus-visible,
+        label.focusable:focus,
+        label.focusable:focus-visible,
+        [tabindex]:focus,
+        [tabindex]:focus-visible {
+            outline: var(--focus-ring);
+            outline-offset: 2px;
+            box-shadow: var(--focus-glow);
+            border-color: var(--primary) !important;
+        }
+
         .screen {
             display: none;
             flex-direction: column;
             min-height: 100vh;
-            padding: 20px;
+            padding: 18px;
             max-width: 600px;
             margin: 0 auto;
             width: 100%;
@@ -50,30 +76,50 @@
             display: flex;
         }
 
+        /* ================= META RAY-BAN DISPLAY 600x600 COMPACT MODE ================= */
+        body.glasses-mode {
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        body.glasses-mode .screen {
+            height: 100vh;
+            min-height: 0;
+            max-width: 600px;
+            padding: 14px 16px;
+            overflow: hidden;
+        }
+
         .header {
             text-align: center;
-            padding: 16px 0 24px;
+            padding: 10px 0 18px;
             border-bottom: 1px solid var(--border);
-            margin-bottom: 24px;
+            margin-bottom: 18px;
+        }
+
+        body.glasses-mode .header {
+            padding: 4px 0 12px;
+            margin-bottom: 12px;
         }
 
         .header h1 {
-            font-size: 1.4rem;
-            letter-spacing: 1px;
+            font-size: 1.45rem;
+            letter-spacing: 1.2px;
             color: var(--primary);
             text-transform: uppercase;
+            font-weight: 800;
         }
 
         .header p {
-            font-size: 0.85rem;
+            font-size: 0.9rem;
             color: var(--text-muted);
-            margin-top: 6px;
+            margin-top: 4px;
         }
 
         .role-cards {
             display: flex;
             flex-direction: column;
-            gap: 16px;
+            gap: 14px;
             flex: 1;
             justify-content: center;
         }
@@ -82,84 +128,164 @@
             background: var(--surface);
             border: 2px solid var(--border);
             border-radius: 16px;
-            padding: 24px 20px;
+            padding: 22px 18px;
             color: var(--text);
             text-align: left;
             cursor: pointer;
-            transition: all 0.2s ease;
+            transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
             display: flex;
             align-items: center;
-            gap: 18px;
+            gap: 16px;
+            width: 100%;
         }
 
-        .role-btn:active, .role-btn:hover {
+        .role-btn:hover,
+        .role-btn:active,
+        .role-btn:focus-visible {
             border-color: var(--primary);
             background: var(--primary-dim);
+            transform: scale(1.01);
         }
 
         .role-icon {
-            font-size: 2.2rem;
-            min-width: 48px;
+            font-size: 2.1rem;
+            min-width: 46px;
             text-align: center;
         }
 
         .role-info h2 {
-            font-size: 1.2rem;
+            font-size: 1.18rem;
             margin-bottom: 4px;
+            color: var(--text);
         }
 
         .role-info span {
             font-size: 0.85rem;
             color: var(--text-muted);
-            line-height: 1.4;
+            line-height: 1.35;
             display: block;
         }
 
-        /* Common UI Elements */
-        .back-btn {
-            background: transparent;
-            border: 1px solid var(--border);
-            color: var(--text-muted);
-            padding: 8px 14px;
-            border-radius: 8px;
-            font-size: 0.85rem;
-            cursor: pointer;
-            align-self: flex-start;
-            margin-bottom: 16px;
+        /* Common Top Bar */
+        .top-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            margin-bottom: 12px;
+            flex-wrap: wrap;
         }
 
-        .card {
+        .back-btn {
             background: var(--surface);
-            border: 1px solid var(--border);
-            border-radius: 14px;
-            padding: 18px;
-            margin-bottom: 16px;
+            border: 1.5px solid var(--border);
+            color: var(--text);
+            padding: 8px 14px;
+            border-radius: 10px;
+            font-size: 0.85rem;
+            font-weight: 600;
+            cursor: pointer;
         }
 
         .status-badge {
             display: inline-flex;
             align-items: center;
             gap: 8px;
-            font-size: 0.85rem;
-            padding: 6px 12px;
+            font-size: 0.84rem;
+            padding: 7px 12px;
             border-radius: 20px;
-            background: #111;
+            background: var(--surface);
             border: 1px solid var(--border);
-            margin-bottom: 16px;
+            flex: 1;
+            min-width: 0;
+        }
+
+        .status-badge span:last-child {
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
 
         .dot {
-            width: 8px;
-            height: 8px;
+            width: 9px;
+            height: 9px;
             border-radius: 50%;
             background: var(--text-muted);
+            flex-shrink: 0;
         }
 
         .dot.ready { background: var(--primary); box-shadow: 0 0 8px var(--primary); }
-        .dot.connecting { background: #ffab00; }
+        .dot.connecting { background: var(--warn); }
         .dot.error { background: var(--danger); }
 
-        /* Sender (Smartphone) Styles */
+        .card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            padding: 15px;
+            margin-bottom: 14px;
+        }
+
+        /* ================= SENDER (SMARTPHONE) ================= */
+        .pin-box {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 16px 18px;
+            background: #050505;
+            border: 1.5px solid var(--primary);
+            border-radius: 14px;
+            margin-bottom: 14px;
+        }
+
+        .pin-box-left small {
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.8px;
+            font-size: 0.72rem;
+            display: block;
+        }
+
+        .pin-code {
+            font-size: 2.6rem;
+            font-weight: 800;
+            letter-spacing: 8px;
+            color: var(--primary);
+            margin-top: 2px;
+            font-variant-numeric: tabular-nums;
+            line-height: 1.1;
+        }
+
+        .small-action-btn {
+            background: var(--surface-2);
+            border: 1px solid var(--border);
+            color: var(--text);
+            padding: 10px 12px;
+            border-radius: 10px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+
+        .small-action-btn:active {
+            background: var(--primary);
+            color: #000;
+        }
+
+        .picker-grid {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 10px;
+        }
+
+        .picker-row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+        }
+
         .file-label {
             display: flex;
             flex-direction: column;
@@ -167,69 +293,115 @@
             justify-content: center;
             border: 2px dashed var(--border);
             border-radius: 12px;
-            padding: 28px 16px;
+            padding: 18px 12px;
             text-align: center;
             cursor: pointer;
-            transition: border-color 0.2s;
+            transition: border-color 0.2s, background 0.2s;
+            background: #050505;
+        }
+
+        .file-label.primary-drop {
+            border-color: rgba(0, 230, 118, 0.45);
         }
 
         .file-label:hover {
             border-color: var(--primary);
+            background: var(--primary-dim);
         }
 
         .file-label input {
             display: none;
         }
 
-        .pin-box {
-            text-align: center;
-            padding: 20px;
-            background: #050505;
-            border: 1px solid var(--primary);
-            border-radius: 12px;
-            margin: 16px 0;
-        }
-
-        .pin-box small {
-            color: var(--text-muted);
-            text-transform: uppercase;
-            letter-spacing: 1px;
-            font-size: 0.75rem;
-        }
-
-        .pin-code {
-            font-size: 3rem;
-            font-weight: 800;
-            letter-spacing: 10px;
+        .file-label strong {
             color: var(--primary);
-            margin-top: 6px;
-            font-variant-numeric: tabular-nums;
+            font-size: 0.96rem;
+        }
+
+        .file-label span {
+            font-size: 0.76rem;
+            color: var(--text-muted);
+            margin-top: 4px;
+            word-break: break-word;
+        }
+
+        .settings-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 12px;
+        }
+
+        .toggle-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 8px 12px;
+            border-radius: 20px;
+            background: var(--surface-2);
+            border: 1px solid var(--border);
+            color: var(--text);
+            font-size: 0.8rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        .toggle-pill.active {
+            border-color: var(--primary);
+            background: var(--primary-dim);
+            color: var(--primary);
         }
 
         video#localVideo {
             width: 100%;
             border-radius: 10px;
             background: #000;
-            max-height: 220px;
-            margin-bottom: 12px;
+            max-height: 210px;
+            margin-bottom: 10px;
+        }
+
+        .time-row {
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.78rem;
+            color: var(--text-muted);
+            font-variant-numeric: tabular-nums;
+            margin-bottom: 4px;
+        }
+
+        .seek-bar {
+            width: 100%;
+            margin: 6px 0 12px;
+            accent-color: var(--primary);
+            height: 6px;
         }
 
         .controls-grid {
             display: grid;
             grid-template-columns: repeat(3, 1fr);
-            gap: 10px;
-            margin-top: 10px;
+            gap: 8px;
+        }
+
+        .controls-grid.two-col {
+            grid-template-columns: repeat(2, 1fr);
+            margin-top: 8px;
         }
 
         .ctrl-btn {
-            background: #141414;
+            background: var(--surface-2);
             border: 1px solid var(--border);
             color: var(--text);
-            padding: 14px 10px;
+            padding: 13px 10px;
             border-radius: 10px;
-            font-size: 0.95rem;
+            font-size: 0.92rem;
             font-weight: 600;
             cursor: pointer;
+        }
+
+        .ctrl-btn.primary {
+            background: var(--primary-dim);
+            border-color: var(--primary);
+            color: var(--primary);
         }
 
         .ctrl-btn:active {
@@ -237,32 +409,90 @@
             color: #000;
         }
 
-        .seek-bar {
-            width: 100%;
-            margin: 12px 0;
-            accent-color: var(--primary);
+        .note {
+            font-size: 0.78rem;
+            color: var(--text-muted);
+            line-height: 1.4;
+            margin-top: 10px;
         }
 
-        /* Receiver (Meta Display Glasses) Styles */
+        /* OLED Blackout Screen Saver Overlay on Smartphone */
+        #oledBlackout {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: #000000;
+            z-index: 10000;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 20px;
+            padding: 24px;
+            text-align: center;
+        }
+
+        #oledBlackout.active {
+            display: flex;
+        }
+
+        .oled-dim-text {
+            color: #2b2b2b;
+            font-size: 0.85rem;
+            user-select: none;
+        }
+
+        .oled-btn {
+            background: #070707;
+            border: 1px solid #1f1f1f;
+            color: #555555;
+            padding: 14px 26px;
+            border-radius: 30px;
+            font-size: 0.9rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        /* ================= RECEIVER (META RAY-BAN DISPLAY 600x600) ================= */
+        .quick-connect-btn {
+            display: none;
+            width: 100%;
+            background: var(--primary-dim);
+            border: 2px solid var(--primary);
+            color: #ffffff;
+            padding: 14px 16px;
+            border-radius: 14px;
+            font-size: 1.12rem;
+            font-weight: 700;
+            cursor: pointer;
+            margin-bottom: 12px;
+            text-align: center;
+            letter-spacing: 0.5px;
+        }
+
+        .quick-connect-btn.visible {
+            display: block;
+        }
+
         .pin-display {
             display: flex;
             justify-content: center;
             gap: 12px;
-            margin: 16px 0 24px;
+            margin: 6px 0 14px;
         }
 
         .pin-digit {
-            width: 54px;
-            height: 64px;
+            width: 58px;
+            height: 58px;
             border: 2px solid var(--border);
             border-radius: 12px;
             display: flex;
             align-items: center;
             justify-content: center;
             font-size: 2rem;
-            font-weight: 700;
+            font-weight: 800;
             color: var(--primary);
             background: #050505;
+            font-variant-numeric: tabular-nums;
         }
 
         .pin-digit.filled {
@@ -272,21 +502,27 @@
         .keypad {
             display: grid;
             grid-template-columns: repeat(3, 1fr);
-            gap: 10px;
-            max-width: 340px;
+            gap: 9px;
+            max-width: 390px;
             margin: 0 auto;
             width: 100%;
         }
 
         .key-btn {
-            background: #111111;
-            border: 1px solid var(--border);
+            background: #0d0d0d;
+            border: 1.5px solid var(--border);
             color: var(--text);
-            font-size: 1.5rem;
-            font-weight: 600;
-            padding: 16px 0;
+            font-size: 1.55rem;
+            font-weight: 700;
+            padding: 14px 0;
             border-radius: 12px;
             cursor: pointer;
+            transition: background 0.12s, color 0.12s, transform 0.12s;
+        }
+
+        body.glasses-mode .key-btn {
+            padding: 12px 0;
+            font-size: 1.5rem;
         }
 
         .key-btn:active {
@@ -297,6 +533,7 @@
         .key-btn.action {
             font-size: 1rem;
             color: var(--primary);
+            border-color: rgba(0, 230, 118, 0.5);
         }
 
         .key-btn.clear {
@@ -304,7 +541,14 @@
             color: var(--danger);
         }
 
-        /* Fullscreen HUD Receiver Video */
+        .glasses-hint {
+            text-align: center;
+            font-size: 0.78rem;
+            color: var(--text-muted);
+            margin-top: 10px;
+        }
+
+        /* ================= FULLSCREEN HUD VIDEO RECEIVER ================= */
         #hudPlayerContainer {
             display: none;
             position: fixed;
@@ -314,6 +558,7 @@
             flex-direction: column;
             align-items: center;
             justify-content: center;
+            overflow: hidden;
         }
 
         #hudPlayerContainer.active {
@@ -325,42 +570,162 @@
             height: 100%;
             object-fit: contain;
             background: #000000;
+            transition: transform 0.18s ease, filter 0.18s ease;
         }
 
+        /* Top transient OSD (status, title, timecode, progress) */
+        .hud-osd {
+            position: absolute;
+            top: 14px;
+            left: 16px;
+            right: 16px;
+            background: rgba(0, 0, 0, 0.85);
+            border: 1px solid #2e2e2e;
+            border-radius: 14px;
+            padding: 10px 14px;
+            transition: opacity 0.25s ease;
+            pointer-events: none;
+            z-index: 2;
+        }
+
+        .hud-osd.hidden {
+            opacity: 0;
+        }
+
+        .hud-osd-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            font-size: 0.92rem;
+            font-weight: 700;
+        }
+
+        #hudOsdAction {
+            color: var(--primary);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        #hudOsdTime {
+            color: #ffffff;
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+
+        .hud-progress-track {
+            width: 100%;
+            height: 5px;
+            background: #222222;
+            border-radius: 4px;
+            margin-top: 8px;
+            overflow: hidden;
+        }
+
+        .hud-progress-fill {
+            height: 100%;
+            width: 0%;
+            background: var(--primary);
+            transition: width 0.25s linear;
+        }
+
+        /* Bottom Subtitles in pure black band below 16:9 frame on 600x600 */
+        #hudSubtitles {
+            position: absolute;
+            bottom: 22px;
+            left: 18px;
+            right: 18px;
+            text-align: center;
+            font-size: 1.32rem;
+            font-weight: 700;
+            line-height: 1.3;
+            color: #fff9c4;
+            text-shadow:
+                0 2px 4px #000000,
+                0 0 8px #000000,
+                1px 1px 0 #000000,
+                -1px -1px 0 #000000;
+            pointer-events: none;
+            z-index: 3;
+            transition: bottom 0.2s ease, opacity 0.15s ease;
+            white-space: pre-line;
+        }
+
+        #hudSubtitles.raised {
+            bottom: 108px;
+        }
+
+        #hudSubtitles.off {
+            display: none;
+        }
+
+        /* Bottom HUD Overlay Controls (D-pad / Neural Band friendly) */
         .hud-overlay-controls {
             position: absolute;
-            bottom: 20px;
-            left: 50%;
-            transform: translateX(-50%);
+            bottom: 14px;
+            left: 12px;
+            right: 12px;
             display: flex;
-            gap: 12px;
-            background: rgba(10, 10, 10, 0.85);
-            padding: 10px 16px;
-            border-radius: 30px;
-            border: 1px solid #333;
-            transition: opacity 0.3s;
+            flex-direction: column;
+            align-items: center;
+            gap: 6px;
+            background: rgba(5, 5, 5, 0.94);
+            padding: 10px 10px 8px;
+            border-radius: 18px;
+            border: 1.5px solid #333333;
+            transition: opacity 0.25s ease, transform 0.25s ease;
+            z-index: 4;
         }
 
         .hud-overlay-controls.hidden {
             opacity: 0;
             pointer-events: none;
+            transform: translateY(14px);
+        }
+
+        .hud-btn-row {
+            display: grid;
+            grid-template-columns: repeat(6, 1fr);
+            gap: 6px;
+            width: 100%;
         }
 
         .hud-mini-btn {
-            background: transparent;
-            border: none;
-            color: #fff;
-            font-size: 0.9rem;
-            font-weight: 600;
-            padding: 6px 12px;
+            background: #121212;
+            border: 1.5px solid #2e2e2e;
+            border-radius: 10px;
+            color: #ffffff;
+            font-size: 0.78rem;
+            font-weight: 700;
+            padding: 10px 4px;
             cursor: pointer;
+            text-align: center;
+            white-space: nowrap;
         }
 
-        .note {
-            font-size: 0.8rem;
+        .hud-mini-btn.danger {
+            color: var(--danger);
+            border-color: rgba(255, 61, 87, 0.45);
+        }
+
+        .hud-mini-btn.accent {
+            color: var(--primary);
+        }
+
+        .hud-controls-legend {
+            font-size: 0.72rem;
             color: var(--text-muted);
-            line-height: 1.4;
-            margin-top: 12px;
+            text-align: center;
+        }
+
+        @media (max-width: 480px) {
+            .hud-btn-row {
+                grid-template-columns: repeat(3, 1fr);
+            }
+            .picker-row {
+                grid-template-columns: 1fr;
+            }
         }
     </style>
 </head>
@@ -370,23 +735,23 @@
     <div id="roleScreen" class="screen active">
         <div class="header">
             <h1>HUD Cinema P2P</h1>
-            <p>Streaming diretto Smartphone &rarr; Meta Display</p>
+            <p>Smartphone &rarr; Meta Ray-Ban Display (600&times;600)</p>
         </div>
 
         <div class="role-cards">
-            <button class="role-btn" onclick="startSender()">
-                <div class="role-icon">&#128241;</div>
+            <button id="btnRoleReceiver" class="role-btn" onclick="startReceiver()">
+                <div class="role-icon">&#128083;</div>
                 <div class="role-info">
-                    <h2>Trasmetti da Smartphone</h2>
-                    <span>Seleziona un film locale (.mp4, .mkv, .webm) dal telefono e invialo agli occhiali.</span>
+                    <h2>Guarda su Ray-Ban Display</h2>
+                    <span>Modalit&agrave; HUD 600&times;600 con Neural Band, zoom, sottotitoli e controlli vocali.</span>
                 </div>
             </button>
 
-            <button class="role-btn" onclick="startReceiver()">
-                <div class="role-icon">&#128083;</div>
+            <button id="btnRoleSender" class="role-btn" onclick="startSender()">
+                <div class="role-icon">&#128241;</div>
                 <div class="role-info">
-                    <h2>Guarda su Meta Display</h2>
-                    <span>Inserisci il PIN a 4 cifre mostrato sul telefono per ricevere il flusso video su sfondo nero HUD.</span>
+                    <h2>Trasmetti da Smartphone</h2>
+                    <span>Invia un film locale (.mp4, .mkv, .webm) con sottotitoli .srt/.vtt o condividi lo schermo.</span>
                 </div>
             </button>
         </div>
@@ -394,48 +759,92 @@
 
     <!-- SCREEN 2: SENDER (SMARTPHONE) -->
     <div id="senderScreen" class="screen">
-        <button class="back-btn" onclick="resetApp()">&larr; Cambia Modalit&agrave;</button>
-        
-        <div class="status-badge">
-            <span id="senderDot" class="dot connecting"></span>
-            <span id="senderStatus">Inizializzazione rete P2P...</span>
+        <div class="top-bar">
+            <button class="back-btn" onclick="resetApp(true)">&larr; Modalit&agrave;</button>
+            <div class="status-badge">
+                <span id="senderDot" class="dot connecting"></span>
+                <span id="senderStatus">Inizializzazione rete P2P...</span>
+            </div>
         </div>
 
         <div class="pin-box">
-            <small>Codice PIN da inserire sugli occhiali</small>
-            <div id="generatedPin" class="pin-code">----</div>
+            <div class="pin-box-left">
+                <small>PIN personale per gli occhiali</small>
+                <div id="generatedPin" class="pin-code">----</div>
+            </div>
+            <button class="small-action-btn" onclick="regenerateSenderPin()" title="Genera un nuovo codice PIN">&#8635; Nuovo PIN</button>
         </div>
 
         <div class="card">
-            <label class="file-label">
-                <strong style="color: var(--primary); font-size: 1.05rem;">+ Seleziona File Video dal Telefono</strong>
-                <span style="font-size: 0.8rem; color: var(--text-muted); margin-top: 6px;">MP4, WebM, MOV o MKV (H.264/AAC consigliato)</span>
-                <input type="file" id="videoFileInput" accept="video/*">
-            </label>
+            <div class="picker-grid">
+                <label class="file-label primary-drop focusable" tabindex="0">
+                    <strong>+ Seleziona Video dal Telefono</strong>
+                    <span id="selectedVideoName">MP4, WebM, MOV o MKV (H.264/AAC consigliato)</span>
+                    <input type="file" id="videoFileInput" accept="video/*">
+                </label>
+
+                <div class="picker-row">
+                    <label class="file-label focusable" tabindex="0">
+                        <strong style="color: var(--accent);">+ Sottotitoli (.srt / .vtt)</strong>
+                        <span id="selectedSubName">Opzionale</span>
+                        <input type="file" id="subtitleFileInput" accept=".srt,.vtt,text/vtt,application/x-subrip">
+                    </label>
+
+                    <button id="screenShareBtn" class="file-label focusable" type="button" onclick="startScreenShare()">
+                        <strong style="color: #ffffff;">&#128250; Condividi Schermo</strong>
+                        <span>YouTube, Browser o Tab</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="settings-row">
+                <button id="btnMutePhone" class="toggle-pill active" type="button" onclick="toggleLocalAudioMute()">&#128263; Audio solo su Occhiali: ON</button>
+                <button id="btnQuality" class="toggle-pill active" type="button" onclick="toggleStreamQuality()">&#9889; Qualit&agrave;: 600p Occhiali</button>
+            </div>
         </div>
 
         <div id="senderPlayerCard" class="card" style="display: none;">
             <video id="localVideo" playsinline controls></video>
+            <div class="time-row">
+                <span id="senderTimeCurrent">00:00</span>
+                <span id="senderTimeDuration">00:00</span>
+            </div>
             <input type="range" id="seekBar" class="seek-bar" value="0" min="0" max="100" step="0.1">
             <div class="controls-grid">
                 <button class="ctrl-btn" onclick="skipVideo(-15)">-15s</button>
-                <button class="ctrl-btn" id="playPauseBtn" onclick="togglePlay()">Pausa</button>
+                <button class="ctrl-btn primary" id="playPauseBtn" onclick="togglePlay()">Pausa</button>
                 <button class="ctrl-btn" onclick="skipVideo(15)">+15s</button>
             </div>
-            <p class="note">Tieni questa scheda aperta e lo schermo acceso durante la visione sugli occhiali per evitare che il browser sospenda la trasmissione.</p>
+            <div class="controls-grid two-col">
+                <button class="ctrl-btn" onclick="enterOledBlackout()">&#127769; Schermo Nero OLED</button>
+                <button class="ctrl-btn" onclick="resendStreamToGlasses()">&#8635; Riavvia Stream</button>
+            </div>
+            <p class="note" id="wakeLockNote">Wake Lock attivo: lo schermo resta sveglio. Usa "Schermo Nero OLED" per risparmiare batteria durante la visione.</p>
         </div>
     </div>
 
-    <!-- SCREEN 3: RECEIVER (META DISPLAY GLASSES) -->
-    <div id="receiverScreen" class="screen">
-        <button class="back-btn" onclick="resetApp()">&larr; Cambia Modalit&agrave;</button>
+    <!-- OLED BLACKOUT OVERLAY (SMARTPHONE BATTERY SAVER) -->
+    <div id="oledBlackout" onclick="togglePlay()">
+        <div class="oled-dim-text">Streaming attivo verso Ray-Ban Display</div>
+        <div class="oled-dim-text" id="oledTimeText">Tocca lo schermo per Play / Pausa</div>
+        <button class="oled-btn" onclick="event.stopPropagation(); exitOledBlackout()">Riattiva Schermo</button>
+    </div>
 
-        <div class="status-badge">
-            <span id="receiverDot" class="dot"></span>
-            <span id="receiverStatus">Inserisci il PIN a 4 cifre del telefono</span>
+    <!-- SCREEN 3: RECEIVER (META RAY-BAN DISPLAY 600x600) -->
+    <div id="receiverScreen" class="screen">
+        <div class="top-bar">
+            <button class="back-btn" onclick="resetApp(true)">&larr; Modalit&agrave;</button>
+            <div class="status-badge">
+                <span id="receiverDot" class="dot"></span>
+                <span id="receiverStatus">Inserisci il PIN a 4 cifre</span>
+            </div>
         </div>
 
-        <div class="pin-display">
+        <button id="quickConnectBtn" class="quick-connect-btn" onclick="quickConnectSavedPin()">
+            &#9654; Riconnetti a ----
+        </button>
+
+        <div class="pin-display" aria-label="PIN inserito">
             <div class="pin-digit" id="d0"></div>
             <div class="pin-digit" id="d1"></div>
             <div class="pin-digit" id="d2"></div>
@@ -443,7 +852,7 @@
         </div>
 
         <div class="keypad">
-            <button class="key-btn" onclick="pressKey('1')">1</button>
+            <button class="key-btn" id="key1" onclick="pressKey('1')">1</button>
             <button class="key-btn" onclick="pressKey('2')">2</button>
             <button class="key-btn" onclick="pressKey('3')">3</button>
             <button class="key-btn" onclick="pressKey('4')">4</button>
@@ -454,168 +863,788 @@
             <button class="key-btn" onclick="pressKey('9')">9</button>
             <button class="key-btn clear" onclick="clearPin()">Canc</button>
             <button class="key-btn" onclick="pressKey('0')">0</button>
-            <button class="key-btn action" onclick="connectToSender()">Connetti</button>
+            <button class="key-btn action" id="btnConnect" onclick="connectToSender()">Connetti</button>
         </div>
+
+        <p class="glasses-hint">Neural Band / Frecce: muovi &bull; Conferma: seleziona</p>
     </div>
 
     <!-- FULLSCREEN HUD VIDEO RECEIVER -->
     <div id="hudPlayerContainer" onclick="toggleHudControls()">
         <video id="remoteVideo" autoplay playsinline></video>
-        <div id="hudControls" class="hud-overlay-controls">
-            <button class="hud-mini-btn" onclick="event.stopPropagation(); unmuteRemote()">&#128266; Attiva Audio</button>
-            <button class="hud-mini-btn" onclick="event.stopPropagation(); toggleZoom()">&#128269; Adatta/Zoom</button>
-            <button class="hud-mini-btn" style="color: var(--danger);" onclick="event.stopPropagation(); exitHud()">Esci</button>
+
+        <div id="hudOsd" class="hud-osd hidden">
+            <div class="hud-osd-top">
+                <span id="hudOsdAction">HUD Cinema</span>
+                <span id="hudOsdTime">00:00 / 00:00</span>
+            </div>
+            <div class="hud-progress-track">
+                <div id="hudProgressFill" class="hud-progress-fill"></div>
+            </div>
+        </div>
+
+        <div id="hudSubtitles"></div>
+
+        <div id="hudControls" class="hud-overlay-controls hidden" onclick="event.stopPropagation()">
+            <div class="hud-btn-row">
+                <button id="hudBtnPlay" class="hud-mini-btn accent" onclick="sendRemoteCmd('togglePlay')">&#9208; Pausa</button>
+                <button id="hudBtnAudio" class="hud-mini-btn" onclick="toggleRemoteAudio()">&#128266; Audio</button>
+                <button id="hudBtnZoom" class="hud-mini-btn" onclick="cycleZoom()">&#128269; Fit</button>
+                <button id="hudBtnBright" class="hud-mini-btn" onclick="cycleBrightness()">&#9728; 100%</button>
+                <button id="hudBtnSubs" class="hud-mini-btn accent" onclick="toggleSubtitlesDisplay()">CC ON</button>
+                <button id="hudBtnExit" class="hud-mini-btn danger" onclick="exitHud()">&#10005; Esci</button>
+            </div>
+            <div class="hud-controls-legend">&larr;/&rarr; &plusmn;15s &bull; OK Play/Pausa &bull; &uarr; Zoom &bull; &darr; Menu</div>
         </div>
     </div>
 
     <script>
+        /* =========================================================================
+           HUD CINEMA P2P — SHARED PROTOCOL (Web App <-> Meta Ray-Ban Display <-> Android APK)
+           - Peer ID prefix: "hud-meta-cinema-" + 4-digit PIN
+           - DataConnection: serialization: "json"
+           - Receiver -> Sender JSON messages:
+               { type: "cmd", action: "togglePlay" | "play" | "pause" | "requestState" | "requestStream" }
+               { type: "cmd", action: "seek", delta: number }
+               { type: "cmd", action: "seekTo", time: number }
+           - Sender -> Receiver JSON messages:
+               { type: "state", title: string, currentTime: number, duration: number, paused: boolean, source: "web"|"android" }
+               { type: "subtitle", text: string }
+               { type: "info", message: string }
+           ========================================================================= */
+
         const PREFIX = "hud-meta-cinema-";
+        const STORAGE_KEYS = {
+            role: "hudCinema_role",
+            senderPin: "hudCinema_senderPin",
+            lastReceiverPin: "hudCinema_lastReceiverPin",
+            zoomIdx: "hudCinema_zoomIdx",
+            brightIdx: "hudCinema_brightIdx",
+            subsEnabled: "hudCinema_subsEnabled"
+        };
+
+        const PEER_CONFIG = {
+            debug: 1,
+            config: {
+                iceServers: [
+                    { urls: "stun:stun.l.google.com:19302" },
+                    { urls: "stun:stun1.l.google.com:19302" },
+                    { urls: "stun:stun2.l.google.com:19302" }
+                ]
+            }
+        };
+
+        const ZOOM_PRESETS = [
+            { label: "Fit", fit: "contain", scale: 1.0 },
+            { label: "125%", fit: "contain", scale: 1.25 },
+            { label: "150%", fit: "contain", scale: 1.5 },
+            { label: "Fill", fit: "cover", scale: 1.0 }
+        ];
+
+        const BRIGHT_PRESETS = [1.0, 0.75, 0.55, 0.35];
+
         let peer = null;
         let currentCall = null;
+        let activeDataConn = null;
+        let currentRole = null; // "sender" | "receiver"
+        let senderPin = "";
+        let senderRetries = 0;
+
+        // Sender state
+        let currentObjectUrl = null;
+        let currentTitle = "";
+        let localAudioMuted = true;
+        let qualityMode = "600p"; // "600p" | "high"
+        let screenShareStream = null;
+        let audioCtx = null;
+        let audioSourceNode = null;
+        let audioDestNode = null;
+        let subtitleCues = [];
+        let lastSentSubtitle = "";
+        let lastStatePushAt = 0;
+        let wakeLock = null;
+
+        // Receiver state
         let enteredPin = "";
-        let isZoomed = false;
+        let zoomIdx = parseInt(localStorage.getItem(STORAGE_KEYS.zoomIdx) || "0", 10) % ZOOM_PRESETS.length;
+        let brightIdx = parseInt(localStorage.getItem(STORAGE_KEYS.brightIdx) || "0", 10) % BRIGHT_PRESETS.length;
+        let subsEnabled = localStorage.getItem(STORAGE_KEYS.subsEnabled) !== "false";
+        let remotePaused = false;
+        let remoteCurrentTime = 0;
+        let remoteDuration = 0;
+        let remoteTitle = "";
+        let controlsVisible = false;
         let controlsTimeout = null;
+        let osdTimeout = null;
+        let connectTimeout = null;
+
+        const localVidEl = document.getElementById("localVideo");
+        const remoteVidEl = document.getElementById("remoteVideo");
+        const seekBar = document.getElementById("seekBar");
+
+        /* ================= DEVICE DETECTION & BOOTSTRAP ================= */
+        function isRayBanDisplayViewport() {
+            const w = window.innerWidth;
+            const h = window.innerHeight;
+            return w <= 620 && h <= 620 && Math.abs(w - h) <= 50;
+        }
+
+        function applyViewportMode() {
+            const params = new URLSearchParams(window.location.search);
+            const forceGlasses = params.get("mode") === "glasses" || params.get("mode") === "receiver";
+            if (isRayBanDisplayViewport() || forceGlasses) {
+                document.body.classList.add("glasses-mode");
+            } else {
+                document.body.classList.remove("glasses-mode");
+            }
+        }
 
         function showScreen(id) {
-            document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
-            document.getElementById(id).classList.add('active');
+            document.querySelectorAll(".screen").forEach(s => s.classList.remove("active"));
+            const el = document.getElementById(id);
+            el.classList.add("active");
+
+            // Give immediate directional focus on Meta Ray-Ban Display
+            requestAnimationFrame(() => {
+                if (id === "roleScreen") {
+                    document.getElementById("btnRoleReceiver").focus();
+                } else if (id === "receiverScreen") {
+                    const quickBtn = document.getElementById("quickConnectBtn");
+                    if (quickBtn.classList.contains("visible")) {
+                        quickBtn.focus();
+                    } else {
+                        document.getElementById("key1").focus();
+                    }
+                }
+            });
         }
 
-        function resetApp() {
+        function resetApp(clearSavedRole = false) {
+            clearTimeout(connectTimeout);
+            clearTimeout(controlsTimeout);
+            clearTimeout(osdTimeout);
+
             if (currentCall) {
-                currentCall.close();
+                try { currentCall.close(); } catch (_) {}
                 currentCall = null;
             }
+            if (activeDataConn) {
+                try { activeDataConn.close(); } catch (_) {}
+                activeDataConn = null;
+            }
             if (peer) {
-                peer.destroy();
+                try { peer.destroy(); } catch (_) {}
                 peer = null;
             }
-            const localVid = document.getElementById('localVideo');
-            localVid.pause();
-            localVid.src = "";
-            document.getElementById('senderPlayerCard').style.display = 'none';
-            document.getElementById('hudPlayerContainer').classList.remove('active');
+            stopScreenShare();
+            releaseWakeLock();
+            exitOledBlackout();
+
+            localVidEl.pause();
+            if (currentObjectUrl) {
+                URL.revokeObjectURL(currentObjectUrl);
+                currentObjectUrl = null;
+            }
+            localVidEl.removeAttribute("src");
+            localVidEl.load();
+            subtitleCues = [];
+            lastSentSubtitle = "";
+            document.getElementById("senderPlayerCard").style.display = "none";
+            document.getElementById("selectedVideoName").textContent = "MP4, WebM, MOV o MKV (H.264/AAC consigliato)";
+            document.getElementById("selectedSubName").textContent = "Opzionale";
+
+            exitHud(false);
             clearPin();
-            showScreen('roleScreen');
+            currentRole = null;
+            if (clearSavedRole) {
+                localStorage.removeItem(STORAGE_KEYS.role);
+            }
+            showScreen("roleScreen");
         }
 
-        /* ================= SENDER LOGIC ================= */
-        function startSender() {
-            showScreen('senderScreen');
-            const pin = Math.floor(1000 + Math.random() * 9000).toString();
-            document.getElementById('generatedPin').textContent = pin;
-            setStatus('sender', 'connecting', 'Connessione al server di signaling...');
+        /* ================= SENDER (SMARTPHONE) ================= */
+        function generateRandomPin() {
+            return Math.floor(1000 + Math.random() * 9000).toString();
+        }
 
-            peer = new Peer(PREFIX + pin, {
-                debug: 1
+        function startSender(forceNewPin = false) {
+            currentRole = "sender";
+            localStorage.setItem(STORAGE_KEYS.role, "sender");
+            showScreen("senderScreen");
+
+            if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== "function") {
+                document.getElementById("screenShareBtn").style.display = "none";
+            }
+
+            const saved = localStorage.getItem(STORAGE_KEYS.senderPin);
+            senderPin = (!forceNewPin && saved && /^\d{4}$/.test(saved)) ? saved : generateRandomPin();
+            localStorage.setItem(STORAGE_KEYS.senderPin, senderPin);
+            senderRetries = 0;
+
+            initSenderPeer();
+        }
+
+        function regenerateSenderPin() {
+            if (currentCall) { try { currentCall.close(); } catch (_) {} currentCall = null; }
+            if (activeDataConn) { try { activeDataConn.close(); } catch (_) {} activeDataConn = null; }
+            if (peer) { try { peer.destroy(); } catch (_) {} peer = null; }
+
+            senderPin = generateRandomPin();
+            localStorage.setItem(STORAGE_KEYS.senderPin, senderPin);
+            senderRetries = 0;
+            initSenderPeer();
+        }
+
+        function initSenderPeer() {
+            document.getElementById("generatedPin").textContent = senderPin;
+            setStatus("sender", "connecting", "Connessione al server P2P...");
+
+            if (peer) {
+                try { peer.destroy(); } catch (_) {}
+            }
+
+            peer = new Peer(PREFIX + senderPin, PEER_CONFIG);
+
+            peer.on("open", () => {
+                setStatus("sender", "ready", "Pronto! Seleziona un video e connetti gli occhiali.");
             });
 
-            peer.on('open', () => {
-                setStatus('sender', 'ready', 'Pronto! Seleziona un video e inserisci il PIN sugli occhiali.');
-            });
+            peer.on("connection", (conn) => {
+                if (activeDataConn && activeDataConn !== conn) {
+                    try { activeDataConn.close(); } catch (_) {}
+                }
+                activeDataConn = conn;
+                setStatus("sender", "ready", "Occhiali collegati! Avvio stream...");
 
-            peer.on('connection', (conn) => {
-                setStatus('sender', 'ready', 'Occhiali collegati! Avvio stream video...');
-                conn.on('open', () => {
+                conn.on("open", () => {
+                    pushSenderState(true);
                     streamVideoToPeer(conn.peer);
+                });
+
+                conn.on("data", (msg) => handleSenderCommand(msg));
+
+                conn.on("close", () => {
+                    if (activeDataConn === conn) {
+                        activeDataConn = null;
+                        setStatus("sender", "ready", "Occhiali disconnessi. In attesa di riconnessione...");
+                    }
                 });
             });
 
-            peer.on('error', (err) => {
-                setStatus('sender', 'error', 'Errore rete P2P: ' + err.type);
+            peer.on("error", (err) => {
+                if (err.type === "unavailable-id" && senderRetries < 4) {
+                    senderRetries++;
+                    senderPin = generateRandomPin();
+                    localStorage.setItem(STORAGE_KEYS.senderPin, senderPin);
+                    initSenderPeer();
+                    return;
+                }
+                setStatus("sender", "error", "Errore rete P2P: " + err.type);
             });
         }
 
-        document.getElementById('videoFileInput').addEventListener('change', function(e) {
+        function handleSenderCommand(msg) {
+            if (!msg || msg.type !== "cmd") return;
+            switch (msg.action) {
+                case "togglePlay":
+                    togglePlay();
+                    break;
+                case "play":
+                    if (localVidEl.paused) togglePlay();
+                    break;
+                case "pause":
+                    if (!localVidEl.paused) togglePlay();
+                    break;
+                case "seek":
+                    if (typeof msg.delta === "number") skipVideo(msg.delta);
+                    break;
+                case "seekTo":
+                    if (typeof msg.time === "number" && localVidEl.duration) {
+                        localVidEl.currentTime = Math.max(0, Math.min(localVidEl.duration, msg.time));
+                        pushSenderState(true);
+                    }
+                    break;
+                case "requestState":
+                    pushSenderState(true);
+                    break;
+                case "requestStream":
+                    if (activeDataConn) streamVideoToPeer(activeDataConn.peer);
+                    break;
+            }
+        }
+
+        function sendDataToReceiver(payload) {
+            if (activeDataConn && activeDataConn.open) {
+                try { activeDataConn.send(payload); } catch (_) {}
+            }
+        }
+
+        function pushSenderState(force = false) {
+            const now = Date.now();
+            if (!force && now - lastStatePushAt < 850) return;
+            lastStatePushAt = now;
+
+            sendDataToReceiver({
+                type: "state",
+                title: currentTitle || "Video",
+                currentTime: localVidEl.currentTime || 0,
+                duration: isFinite(localVidEl.duration) ? localVidEl.duration : 0,
+                paused: localVidEl.paused,
+                source: "web"
+            });
+        }
+
+        document.getElementById("videoFileInput").addEventListener("change", function(e) {
             const file = e.target.files[0];
             if (!file) return;
 
-            const url = URL.createObjectURL(file);
-            const localVid = document.getElementById('localVideo');
-            localVid.src = url;
-            document.getElementById('senderPlayerCard').style.display = 'block';
-            localVid.play().catch(() => {});
+            stopScreenShare();
+            if (currentObjectUrl) {
+                URL.revokeObjectURL(currentObjectUrl);
+            }
+            currentObjectUrl = URL.createObjectURL(file);
+            currentTitle = file.name.replace(/\.[^.]+$/, "");
+            document.getElementById("selectedVideoName").textContent = file.name;
+
+            localVidEl.srcObject = null;
+            localVidEl.src = currentObjectUrl;
+            document.getElementById("senderPlayerCard").style.display = "block";
+
+            ensureAudioRouting();
+            localVidEl.play().then(() => {
+                updatePlayPauseLabel();
+                requestWakeLock();
+            }).catch(() => {});
+
+            // If glasses are already connected, live-switch the stream cleanly!
+            const onReady = () => {
+                localVidEl.removeEventListener("loadeddata", onReady);
+                pushSenderState(true);
+                if (activeDataConn && activeDataConn.open) {
+                    initiateCall(activeDataConn.peer);
+                }
+            };
+            if (localVidEl.readyState >= 2) {
+                onReady();
+            } else {
+                localVidEl.addEventListener("loadeddata", onReady);
+            }
         });
 
+        document.getElementById("subtitleFileInput").addEventListener("change", function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = () => {
+                subtitleCues = parseSubtitles(String(reader.result || ""));
+                lastSentSubtitle = "";
+                document.getElementById("selectedSubName").textContent =
+                    file.name + " (" + subtitleCues.length + " righe)";
+                sendDataToReceiver({ type: "info", message: "Sottotitoli caricati (" + subtitleCues.length + ")" });
+                syncSubtitleForTime(localVidEl.currentTime || 0);
+            };
+            reader.readAsText(file, "UTF-8");
+        });
+
+        async function startScreenShare() {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+                setStatus("sender", "error", "Condivisione schermo non supportata da questo browser.");
+                return;
+            }
+            try {
+                stopScreenShare();
+                screenShareStream = await navigator.mediaDevices.getDisplayMedia({
+                    video: { frameRate: 30, width: { ideal: 600 } },
+                    audio: true
+                });
+                currentTitle = "Condivisione Schermo";
+                localVidEl.pause();
+                localVidEl.removeAttribute("src");
+                localVidEl.srcObject = screenShareStream;
+                localVidEl.muted = true;
+                document.getElementById("senderPlayerCard").style.display = "block";
+                localVidEl.play().catch(() => {});
+                requestWakeLock();
+
+                screenShareStream.getVideoTracks()[0].addEventListener("ended", () => {
+                    stopScreenShare();
+                    setStatus("sender", "ready", "Condivisione schermo terminata.");
+                });
+
+                if (activeDataConn && activeDataConn.open) {
+                    initiateCall(activeDataConn.peer);
+                } else {
+                    setStatus("sender", "ready", "Schermo pronto! Connetti gli occhiali con il PIN.");
+                }
+            } catch (err) {
+                setStatus("sender", "error", "Condivisione schermo annullata.");
+            }
+        }
+
+        function stopScreenShare() {
+            if (screenShareStream) {
+                screenShareStream.getTracks().forEach(t => t.stop());
+                screenShareStream = null;
+            }
+        }
+
+        function ensureAudioRouting() {
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return false;
+                if (!audioCtx) {
+                    audioCtx = new AudioCtx();
+                    audioSourceNode = audioCtx.createMediaElementSource(localVidEl);
+                    audioDestNode = audioCtx.createMediaStreamDestination();
+                    audioSourceNode.connect(audioDestNode);
+                    if (!localAudioMuted) {
+                        audioSourceNode.connect(audioCtx.destination);
+                    }
+                }
+                if (audioCtx.state === "suspended") {
+                    audioCtx.resume().catch(() => {});
+                }
+                return true;
+            } catch (_) {
+                return false;
+            }
+        }
+
+        function toggleLocalAudioMute() {
+            localAudioMuted = !localAudioMuted;
+            const btn = document.getElementById("btnMutePhone");
+            btn.classList.toggle("active", localAudioMuted);
+            btn.innerHTML = localAudioMuted
+                ? "&#128263; Audio solo su Occhiali: ON"
+                : "&#128266; Audio solo su Occhiali: OFF";
+
+            if (audioCtx && audioSourceNode) {
+                try {
+                    if (localAudioMuted) {
+                        audioSourceNode.disconnect(audioCtx.destination);
+                    } else {
+                        audioSourceNode.connect(audioCtx.destination);
+                    }
+                } catch (_) {}
+            }
+        }
+
+        function toggleStreamQuality() {
+            qualityMode = qualityMode === "600p" ? "high" : "600p";
+            const btn = document.getElementById("btnQuality");
+            btn.classList.toggle("active", qualityMode === "600p");
+            btn.innerHTML = qualityMode === "600p"
+                ? "&#9889; Qualit&agrave;: 600p Occhiali"
+                : "&#127916; Qualit&agrave;: Alta (HD)";
+            applySenderBitrate();
+        }
+
+        function applySenderBitrate() {
+            if (!currentCall || !currentCall.peerConnection) return;
+            const maxBitrate = qualityMode === "600p" ? 1400000 : 4000000;
+            const senders = currentCall.peerConnection.getSenders();
+            senders.forEach(sender => {
+                if (sender.track && sender.track.kind === "video") {
+                    const params = sender.getParameters();
+                    if (!params.encodings || params.encodings.length === 0) {
+                        params.encodings = [{}];
+                    }
+                    params.encodings[0].maxBitrate = maxBitrate;
+                    if (qualityMode === "600p") {
+                        params.encodings[0].scaleResolutionDownBy =
+                            localVidEl.videoWidth > 720 ? Math.max(1, localVidEl.videoWidth / 600) : 1;
+                    } else {
+                        params.encodings[0].scaleResolutionDownBy = 1;
+                    }
+                    sender.setParameters(params).catch(() => {});
+                }
+            });
+        }
+
+        function buildOutgoingMediaStream() {
+            if (screenShareStream) {
+                return screenShareStream;
+            }
+            const rawStream = localVidEl.captureStream
+                ? localVidEl.captureStream(30)
+                : (localVidEl.mozCaptureStream ? localVidEl.mozCaptureStream(30) : null);
+
+            if (!rawStream) return null;
+
+            const hasWebAudio = ensureAudioRouting();
+            if (hasWebAudio && audioDestNode) {
+                const tracks = [
+                    ...rawStream.getVideoTracks(),
+                    ...audioDestNode.stream.getAudioTracks()
+                ];
+                return new MediaStream(tracks);
+            }
+            return rawStream;
+        }
+
         function streamVideoToPeer(remotePeerId) {
-            const localVid = document.getElementById('localVideo');
-            if (!localVid.src) {
-                setStatus('sender', 'connecting', 'Occhiali in attesa: seleziona un file video ora!');
-                localVid.onloadeddata = () => initiateCall(remotePeerId);
+            if (!screenShareStream && !localVidEl.src) {
+                setStatus("sender", "connecting", "Occhiali collegati! Seleziona un file video ora.");
+                sendDataToReceiver({ type: "info", message: "In attesa selezione film sullo smartphone..." });
                 return;
             }
             initiateCall(remotePeerId);
         }
 
-        function initiateCall(remotePeerId) {
-            const localVid = document.getElementById('localVideo');
-            const stream = localVid.captureStream ? localVid.captureStream() : localVid.mozCaptureStream();
-            if (currentCall) currentCall.close();
-            currentCall = peer.call(remotePeerId, stream);
-            setStatus('sender', 'ready', 'Trasmissione in corso verso Meta Display!');
+        function resendStreamToGlasses() {
+            if (!activeDataConn || !activeDataConn.open) {
+                setStatus("sender", "connecting", "Nessun occhiale connesso al momento.");
+                return;
+            }
+            initiateCall(activeDataConn.peer);
         }
 
-        const localVidEl = document.getElementById('localVideo');
-        const seekBar = document.getElementById('seekBar');
-
-        localVidEl.addEventListener('timeupdate', () => {
-            if (localVidEl.duration) {
-                seekBar.value = (localVidEl.currentTime / localVidEl.duration) * 100;
+        function initiateCall(remotePeerId) {
+            const stream = buildOutgoingMediaStream();
+            if (!stream) {
+                setStatus("sender", "error", "Questo browser non supporta captureStream(). Usa Chrome o l'APK Android.");
+                return;
             }
+            if (currentCall) {
+                try { currentCall.close(); } catch (_) {}
+            }
+            currentCall = peer.call(remotePeerId, stream);
+            if (currentCall) {
+                setTimeout(applySenderBitrate, 1200);
+                setStatus("sender", "ready", "Trasmissione in corso verso Ray-Ban Display!");
+                pushSenderState(true);
+            }
+        }
+
+        localVidEl.addEventListener("timeupdate", () => {
+            const cur = localVidEl.currentTime || 0;
+            const dur = isFinite(localVidEl.duration) ? localVidEl.duration : 0;
+            if (dur > 0) {
+                seekBar.value = (cur / dur) * 100;
+            }
+            document.getElementById("senderTimeCurrent").textContent = formatTime(cur);
+            document.getElementById("senderTimeDuration").textContent = formatTime(dur);
+            document.getElementById("oledTimeText").textContent =
+                formatTime(cur) + " / " + formatTime(dur) + "  •  Tocca per Play/Pausa";
+
+            syncSubtitleForTime(cur);
+            pushSenderState(false);
         });
 
-        seekBar.addEventListener('input', () => {
+        localVidEl.addEventListener("play", () => {
+            updatePlayPauseLabel();
+            pushSenderState(true);
+        });
+
+        localVidEl.addEventListener("pause", () => {
+            updatePlayPauseLabel();
+            pushSenderState(true);
+        });
+
+        localVidEl.addEventListener("loadedmetadata", () => {
+            document.getElementById("senderTimeDuration").textContent =
+                formatTime(isFinite(localVidEl.duration) ? localVidEl.duration : 0);
+            pushSenderState(true);
+        });
+
+        seekBar.addEventListener("input", () => {
             if (localVidEl.duration) {
                 localVidEl.currentTime = (seekBar.value / 100) * localVidEl.duration;
+                syncSubtitleForTime(localVidEl.currentTime);
+                pushSenderState(true);
             }
         });
 
+        function updatePlayPauseLabel() {
+            document.getElementById("playPauseBtn").textContent = localVidEl.paused ? "Play" : "Pausa";
+        }
+
         function togglePlay() {
-            const btn = document.getElementById('playPauseBtn');
+            ensureAudioRouting();
             if (localVidEl.paused) {
-                localVidEl.play();
-                btn.textContent = 'Pausa';
+                localVidEl.play().catch(() => {});
             } else {
                 localVidEl.pause();
-                btn.textContent = 'Play';
             }
+            updatePlayPauseLabel();
+            pushSenderState(true);
         }
 
         function skipVideo(seconds) {
-            localVidEl.currentTime = Math.max(0, Math.min(localVidEl.duration || 0, localVidEl.currentTime + seconds));
+            if (!localVidEl.duration) return;
+            localVidEl.currentTime = Math.max(0, Math.min(localVidEl.duration, localVidEl.currentTime + seconds));
+            syncSubtitleForTime(localVidEl.currentTime);
+            pushSenderState(true);
         }
 
-        /* ================= RECEIVER LOGIC ================= */
-        function startReceiver() {
-            showScreen('receiverScreen');
+        /* ================= WAKE LOCK & OLED BLACKOUT ================= */
+        async function requestWakeLock() {
+            if (!("wakeLock" in navigator)) return;
+            try {
+                wakeLock = await navigator.wakeLock.request("screen");
+                wakeLock.addEventListener("release", () => { wakeLock = null; });
+            } catch (_) {}
+        }
+
+        function releaseWakeLock() {
+            if (wakeLock) {
+                try { wakeLock.release(); } catch (_) {}
+                wakeLock = null;
+            }
+        }
+
+        document.addEventListener("visibilitychange", () => {
+            if (document.visibilityState === "visible" && currentRole === "sender" && !localVidEl.paused) {
+                requestWakeLock();
+            }
+        });
+
+        function enterOledBlackout() {
+            document.getElementById("oledBlackout").classList.add("active");
+            requestWakeLock();
+        }
+
+        function exitOledBlackout() {
+            document.getElementById("oledBlackout").classList.remove("active");
+        }
+
+        /* ================= SRT / VTT SUBTITLE PARSER ================= */
+        function parseSubtitles(raw) {
+            const cues = [];
+            const normalized = raw.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+            const blocks = normalized.split(/\n{2,}/);
+
+            for (const block of blocks) {
+                const lines = block.trim().split("\n").filter(Boolean);
+                if (lines.length < 2) continue;
+
+                const timeLineIdx = lines.findIndex(l => l.includes("-->"));
+                if (timeLineIdx === -1) continue;
+
+                const parts = lines[timeLineIdx].split("-->");
+                if (parts.length < 2) continue;
+
+                const start = parseTimestamp(parts[0].trim());
+                const end = parseTimestamp(parts[1].trim().split(/\s+/)[0]);
+                if (isNaN(start) || isNaN(end)) continue;
+
+                const text = lines
+                    .slice(timeLineIdx + 1)
+                    .join("\n")
+                    .replace(/<[^>]+>/g, "")
+                    .trim();
+
+                if (text) {
+                    cues.push({ start, end, text });
+                }
+            }
+            cues.sort((a, b) => a.start - b.start);
+            return cues;
+        }
+
+        function parseTimestamp(str) {
+            const cleaned = str.replace(",", ".");
+            const parts = cleaned.split(":").map(Number);
+            if (parts.some(isNaN)) return NaN;
+            if (parts.length === 3) {
+                return parts[0] * 3600 + parts[1] * 60 + parts[2];
+            }
+            if (parts.length === 2) {
+                return parts[0] * 60 + parts[1];
+            }
+            return NaN;
+        }
+
+        function syncSubtitleForTime(timeSec) {
+            if (!subtitleCues.length) return;
+            let activeText = "";
+            for (let i = 0; i < subtitleCues.length; i++) {
+                const c = subtitleCues[i];
+                if (timeSec >= c.start && timeSec <= c.end) {
+                    activeText = c.text;
+                    break;
+                }
+                if (c.start > timeSec) break;
+            }
+            if (activeText !== lastSentSubtitle) {
+                lastSentSubtitle = activeText;
+                sendDataToReceiver({ type: "subtitle", text: activeText });
+            }
+        }
+
+        /* ================= RECEIVER (META RAY-BAN DISPLAY) ================= */
+        function startReceiver(autoPin = null) {
+            currentRole = "receiver";
+            localStorage.setItem(STORAGE_KEYS.role, "receiver");
+            updateQuickConnectButton();
             clearPin();
-            setStatus('receiver', 'connecting', 'Preparazione ricevitore...');
+            showScreen("receiverScreen");
+            setStatus("receiver", "connecting", "Preparazione ricevitore...");
 
-            peer = new Peer({ debug: 1 });
+            if (peer) {
+                try { peer.destroy(); } catch (_) {}
+            }
 
-            peer.on('open', () => {
-                setStatus('receiver', 'ready', 'Inserisci il PIN a 4 cifre del telefono');
+            peer = new Peer(PEER_CONFIG);
+
+            peer.on("open", () => {
+                setStatus("receiver", "ready", "Inserisci il PIN o premi Riconnetti");
+                if (autoPin && /^\d{4}$/.test(autoPin)) {
+                    enteredPin = autoPin;
+                    updatePinDisplay();
+                    connectToSender();
+                }
             });
 
-            peer.on('call', (call) => {
+            peer.on("call", (call) => {
+                if (currentCall && currentCall !== call) {
+                    try { currentCall.close(); } catch (_) {}
+                }
                 currentCall = call;
                 call.answer();
-                call.on('stream', (remoteStream) => {
-                    const remoteVid = document.getElementById('remoteVideo');
-                    remoteVid.srcObject = remoteStream;
-                    document.getElementById('hudPlayerContainer').classList.add('active');
-                    remoteVid.play().catch(() => {});
-                    autoHideHudControls();
+                call.on("stream", (remoteStream) => {
+                    remoteVidEl.srcObject = remoteStream;
+                    document.getElementById("hudPlayerContainer").classList.add("active");
+                    applyHudVisualSettings();
+                    remoteVidEl.play().catch(() => {
+                        showHudOsd("Premi OK o Audio per avviare");
+                        setHudControlsVisible(true);
+                    });
+                    showHudOsd(remoteTitle ? ("▶ " + remoteTitle) : "Stream connesso");
+                    setHudControlsVisible(false);
                 });
-                call.on('close', () => {
-                    exitHud();
-                    setStatus('receiver', 'error', 'Trasmissione interrotta dal telefono.');
+                call.on("close", () => {
+                    if (currentCall === call) {
+                        exitHud(false);
+                        setStatus("receiver", "error", "Trasmissione interrotta dallo smartphone.");
+                    }
                 });
             });
 
-            peer.on('error', (err) => {
-                setStatus('receiver', 'error', 'Connessione fallita: verifica il PIN.');
+            peer.on("error", (err) => {
+                clearTimeout(connectTimeout);
+                setStatus("receiver", "error", "Connessione fallita (" + err.type + "). Verifica il PIN.");
             });
+        }
+
+        function updateQuickConnectButton() {
+            const savedPin = localStorage.getItem(STORAGE_KEYS.lastReceiverPin);
+            const btn = document.getElementById("quickConnectBtn");
+            if (savedPin && /^\d{4}$/.test(savedPin)) {
+                btn.innerHTML = "&#9654; Riconnetti a " + savedPin;
+                btn.classList.add("visible");
+            } else {
+                btn.classList.remove("visible");
+            }
+        }
+
+        function quickConnectSavedPin() {
+            const savedPin = localStorage.getItem(STORAGE_KEYS.lastReceiverPin);
+            if (!savedPin || !/^\d{4}$/.test(savedPin)) return;
+            enteredPin = savedPin;
+            updatePinDisplay();
+            connectToSender();
         }
 
         function pressKey(num) {
@@ -635,62 +1664,458 @@
 
         function updatePinDisplay() {
             for (let i = 0; i < 4; i++) {
-                const el = document.getElementById('d' + i);
-                el.textContent = enteredPin[i] || '';
-                if (enteredPin[i]) el.classList.add('filled');
-                else el.classList.remove('filled');
+                const el = document.getElementById("d" + i);
+                el.textContent = enteredPin[i] || "";
+                el.classList.toggle("filled", Boolean(enteredPin[i]));
             }
         }
 
         function connectToSender() {
-            if (enteredPin.length !== 4 || !peer) return;
-            setStatus('receiver', 'connecting', 'Ricerca smartphone con PIN ' + enteredPin + '...');
-            const conn = peer.connect(PREFIX + enteredPin);
-            conn.on('open', () => {
-                setStatus('receiver', 'ready', 'Connesso! In attesa del flusso video...');
+            if (enteredPin.length !== 4 || !peer || !peer.open) {
+                if (enteredPin.length === 4 && peer && !peer.open) {
+                    setStatus("receiver", "connecting", "Attesa rete P2P...");
+                }
+                return;
+            }
+            const targetPin = enteredPin;
+            setStatus("receiver", "connecting", "Connessione al PIN " + targetPin + "...");
+
+            if (activeDataConn) {
+                try { activeDataConn.close(); } catch (_) {}
+            }
+
+            const conn = peer.connect(PREFIX + targetPin, {
+                serialization: "json",
+                reliable: true
+            });
+            activeDataConn = conn;
+
+            clearTimeout(connectTimeout);
+            connectTimeout = setTimeout(() => {
+                if (!conn.open) {
+                    setStatus("receiver", "error", "Smartphone non trovato (PIN " + targetPin + ").");
+                }
+            }, 9000);
+
+            conn.on("open", () => {
+                clearTimeout(connectTimeout);
+                localStorage.setItem(STORAGE_KEYS.lastReceiverPin, targetPin);
+                updateQuickConnectButton();
+                setStatus("receiver", "ready", "Connesso! In attesa del flusso video...");
+                sendRemoteCmd("requestState");
+            });
+
+            conn.on("data", (msg) => handleReceiverMessage(msg));
+
+            conn.on("close", () => {
+                if (activeDataConn === conn) {
+                    activeDataConn = null;
+                    setStatus("receiver", "error", "Connessione chiusa dallo smartphone.");
+                }
             });
         }
 
-        function unmuteRemote() {
-            const remoteVid = document.getElementById('remoteVideo');
-            remoteVid.muted = false;
-            remoteVid.volume = 1.0;
-            remoteVid.play();
-        }
+        function handleReceiverMessage(msg) {
+            if (!msg || typeof msg !== "object") return;
 
-        function toggleZoom() {
-            const remoteVid = document.getElementById('remoteVideo');
-            isZoomed = !isZoomed;
-            remoteVid.style.objectFit = isZoomed ? 'cover' : 'contain';
-        }
-
-        function exitHud() {
-            document.getElementById('hudPlayerContainer').classList.remove('active');
-            const remoteVid = document.getElementById('remoteVideo');
-            remoteVid.srcObject = null;
-        }
-
-        function toggleHudControls() {
-            const ctrl = document.getElementById('hudControls');
-            ctrl.classList.toggle('hidden');
-            if (!ctrl.classList.contains('hidden')) {
-                autoHideHudControls();
+            if (msg.type === "state") {
+                remoteTitle = msg.title || remoteTitle;
+                remoteCurrentTime = typeof msg.currentTime === "number" ? msg.currentTime : remoteCurrentTime;
+                remoteDuration = typeof msg.duration === "number" ? msg.duration : remoteDuration;
+                remotePaused = Boolean(msg.paused);
+                updateHudStateUi();
+            } else if (msg.type === "subtitle") {
+                const subEl = document.getElementById("hudSubtitles");
+                subEl.textContent = msg.text || "";
+            } else if (msg.type === "info" && msg.message) {
+                setStatus("receiver", "ready", msg.message);
+                if (isHudActive()) {
+                    showHudOsd(msg.message);
+                }
             }
         }
 
-        function autoHideHudControls() {
-            clearTimeout(controlsTimeout);
-            controlsTimeout = setTimeout(() => {
-                document.getElementById('hudControls').classList.add('hidden');
-            }, 4000);
+        function sendRemoteCmd(action, extra = {}) {
+            if (activeDataConn && activeDataConn.open) {
+                try {
+                    activeDataConn.send({ type: "cmd", action, ...extra });
+                } catch (_) {}
+            }
+            if (action === "togglePlay") {
+                showHudOsd(remotePaused ? "▶ Play" : "⏸ Pausa");
+            } else if (action === "seek" && typeof extra.delta === "number") {
+                showHudOsd((extra.delta > 0 ? "+" : "") + extra.delta + "s");
+            }
         }
 
+        function isHudActive() {
+            return document.getElementById("hudPlayerContainer").classList.contains("active");
+        }
+
+        function updateHudStateUi() {
+            const playBtn = document.getElementById("hudBtnPlay");
+            playBtn.innerHTML = remotePaused ? "&#9654; Play" : "&#9208; Pausa";
+
+            document.getElementById("hudOsdTime").textContent =
+                formatTime(remoteCurrentTime) + " / " + formatTime(remoteDuration);
+
+            const pct = remoteDuration > 0 ? Math.min(100, (remoteCurrentTime / remoteDuration) * 100) : 0;
+            document.getElementById("hudProgressFill").style.width = pct + "%";
+        }
+
+        function applyHudVisualSettings() {
+            const z = ZOOM_PRESETS[zoomIdx];
+            const b = BRIGHT_PRESETS[brightIdx];
+
+            remoteVidEl.style.objectFit = z.fit;
+            remoteVidEl.style.transform = z.scale === 1.0 ? "none" : ("scale(" + z.scale + ")");
+            remoteVidEl.style.filter = b === 1.0 ? "none" : ("brightness(" + b + ")");
+
+            document.getElementById("hudBtnZoom").innerHTML = "&#128269; " + z.label;
+            document.getElementById("hudBtnBright").innerHTML = "&#9728; " + Math.round(b * 100) + "%";
+
+            const subEl = document.getElementById("hudSubtitles");
+            subEl.classList.toggle("off", !subsEnabled);
+            document.getElementById("hudBtnSubs").textContent = subsEnabled ? "CC ON" : "CC OFF";
+            document.getElementById("hudBtnSubs").classList.toggle("accent", subsEnabled);
+
+            const audioBtn = document.getElementById("hudBtnAudio");
+            audioBtn.innerHTML = remoteVidEl.muted ? "&#128263; Muto" : "&#128266; Audio";
+        }
+
+        function toggleRemoteAudio() {
+            remoteVidEl.muted = !remoteVidEl.muted;
+            remoteVidEl.volume = 1.0;
+            remoteVidEl.play().catch(() => {});
+            applyHudVisualSettings();
+            showHudOsd(remoteVidEl.muted ? "🔇 Audio muto" : "🔊 Audio attivo");
+            resetHudControlsTimer();
+        }
+
+        function cycleZoom(targetLabel = null) {
+            if (targetLabel) {
+                const idx = ZOOM_PRESETS.findIndex(p => p.label.toLowerCase() === targetLabel.toLowerCase());
+                zoomIdx = idx >= 0 ? idx : ((zoomIdx + 1) % ZOOM_PRESETS.length);
+            } else {
+                zoomIdx = (zoomIdx + 1) % ZOOM_PRESETS.length;
+            }
+            localStorage.setItem(STORAGE_KEYS.zoomIdx, String(zoomIdx));
+            applyHudVisualSettings();
+            showHudOsd("Zoom: " + ZOOM_PRESETS[zoomIdx].label);
+            resetHudControlsTimer();
+        }
+
+        function cycleBrightness(targetPct = null) {
+            if (typeof targetPct === "number") {
+                const target = targetPct / 100;
+                let bestIdx = 0;
+                let bestDiff = Infinity;
+                BRIGHT_PRESETS.forEach((v, i) => {
+                    const diff = Math.abs(v - target);
+                    if (diff < bestDiff) { bestDiff = diff; bestIdx = i; }
+                });
+                brightIdx = bestIdx;
+            } else {
+                brightIdx = (brightIdx + 1) % BRIGHT_PRESETS.length;
+            }
+            localStorage.setItem(STORAGE_KEYS.brightIdx, String(brightIdx));
+            applyHudVisualSettings();
+            showHudOsd("Luminosità: " + Math.round(BRIGHT_PRESETS[brightIdx] * 100) + "%");
+            resetHudControlsTimer();
+        }
+
+        function toggleSubtitlesDisplay(forceState = null) {
+            subsEnabled = typeof forceState === "boolean" ? forceState : !subsEnabled;
+            localStorage.setItem(STORAGE_KEYS.subsEnabled, String(subsEnabled));
+            applyHudVisualSettings();
+            showHudOsd(subsEnabled ? "Sottotitoli ON" : "Sottotitoli OFF");
+            resetHudControlsTimer();
+        }
+
+        function setHudControlsVisible(visible) {
+            controlsVisible = visible;
+            const ctrl = document.getElementById("hudControls");
+            const subEl = document.getElementById("hudSubtitles");
+            ctrl.classList.toggle("hidden", !visible);
+            subEl.classList.toggle("raised", visible);
+
+            if (visible) {
+                showHudOsd(remoteTitle || "Controlli HUD", 5000);
+                requestAnimationFrame(() => document.getElementById("hudBtnPlay").focus());
+                resetHudControlsTimer();
+            } else {
+                clearTimeout(controlsTimeout);
+                if (document.activeElement && ctrl.contains(document.activeElement)) {
+                    document.activeElement.blur();
+                }
+            }
+        }
+
+        function toggleHudControls() {
+            setHudControlsVisible(!controlsVisible);
+        }
+
+        function resetHudControlsTimer() {
+            clearTimeout(controlsTimeout);
+            if (!controlsVisible) return;
+            controlsTimeout = setTimeout(() => {
+                setHudControlsVisible(false);
+            }, 5000);
+        }
+
+        function showHudOsd(message, durationMs = 2200) {
+            const osd = document.getElementById("hudOsd");
+            document.getElementById("hudOsdAction").textContent = message;
+            updateHudStateUi();
+            osd.classList.remove("hidden");
+            clearTimeout(osdTimeout);
+            osdTimeout = setTimeout(() => {
+                if (!controlsVisible) {
+                    osd.classList.add("hidden");
+                }
+            }, durationMs);
+        }
+
+        function exitHud(closeCall = true) {
+            clearTimeout(controlsTimeout);
+            clearTimeout(osdTimeout);
+            controlsVisible = false;
+            document.getElementById("hudControls").classList.add("hidden");
+            document.getElementById("hudOsd").classList.add("hidden");
+            document.getElementById("hudSubtitles").textContent = "";
+            document.getElementById("hudPlayerContainer").classList.remove("active");
+            remoteVidEl.srcObject = null;
+
+            if (closeCall && currentCall) {
+                try { currentCall.close(); } catch (_) {}
+                currentCall = null;
+            }
+            if (currentRole === "receiver") {
+                requestAnimationFrame(() => {
+                    const quickBtn = document.getElementById("quickConnectBtn");
+                    if (quickBtn.classList.contains("visible")) quickBtn.focus();
+                    else document.getElementById("key1").focus();
+                });
+            }
+        }
+
+        /* ================= META NEURAL BAND & D-PAD KEYBOARD NAVIGATION ================= */
+        const HUD_CONTROL_IDS = [
+            "hudBtnPlay",
+            "hudBtnAudio",
+            "hudBtnZoom",
+            "hudBtnBright",
+            "hudBtnSubs",
+            "hudBtnExit"
+        ];
+
+        document.addEventListener("keydown", (e) => {
+            // Allow label file pickers to open with Enter/Space
+            if ((e.key === "Enter" || e.key === " ") && document.activeElement && document.activeElement.tagName === "LABEL") {
+                const input = document.activeElement.querySelector("input");
+                if (input) {
+                    e.preventDefault();
+                    input.click();
+                }
+                return;
+            }
+
+            // Receiver PIN quick digit typing (desktop/dictation/handwriting)
+            if (currentRole === "receiver" && !isHudActive()) {
+                if (/^[0-9]$/.test(e.key)) {
+                    e.preventDefault();
+                    pressKey(e.key);
+                    return;
+                }
+                if (e.key === "Backspace") {
+                    e.preventDefault();
+                    enteredPin = enteredPin.slice(0, -1);
+                    updatePinDisplay();
+                    return;
+                }
+            }
+
+            // Fullscreen HUD playback controls (Neural Band & Temple CapTouch D-pad)
+            if (!isHudActive()) return;
+
+            if (!controlsVisible) {
+                switch (e.key) {
+                    case "Enter":
+                    case " ":
+                        e.preventDefault();
+                        sendRemoteCmd("togglePlay");
+                        break;
+                    case "ArrowLeft":
+                        e.preventDefault();
+                        sendRemoteCmd("seek", { delta: -15 });
+                        break;
+                    case "ArrowRight":
+                        e.preventDefault();
+                        sendRemoteCmd("seek", { delta: 15 });
+                        break;
+                    case "ArrowUp":
+                        e.preventDefault();
+                        cycleZoom();
+                        break;
+                    case "ArrowDown":
+                    case "Escape":
+                        e.preventDefault();
+                        setHudControlsVisible(true);
+                        break;
+                }
+            } else {
+                const idx = HUD_CONTROL_IDS.indexOf(document.activeElement ? document.activeElement.id : "");
+                if (e.key === "ArrowRight") {
+                    e.preventDefault();
+                    const next = HUD_CONTROL_IDS[(idx + 1 + HUD_CONTROL_IDS.length) % HUD_CONTROL_IDS.length];
+                    document.getElementById(next).focus();
+                    resetHudControlsTimer();
+                } else if (e.key === "ArrowLeft") {
+                    e.preventDefault();
+                    const prev = HUD_CONTROL_IDS[(idx - 1 + HUD_CONTROL_IDS.length) % HUD_CONTROL_IDS.length];
+                    document.getElementById(prev).focus();
+                    resetHudControlsTimer();
+                } else if (e.key === "ArrowUp" || e.key === "Escape") {
+                    e.preventDefault();
+                    setHudControlsVisible(false);
+                } else if (e.key === "Enter" || e.key === " ") {
+                    resetHudControlsTimer();
+                }
+            }
+        });
+
+        /* ================= WEBMCP VOICE TOOLS (META AI ON RAY-BAN DISPLAY) ================= */
+        function registerWebMcpTools() {
+            if (!document.modelContext || typeof document.modelContext.registerTool !== "function") {
+                return;
+            }
+            try {
+                document.modelContext.registerTool({
+                    name: "connect_pin",
+                    description: "Collega gli occhiali Meta Ray-Ban Display allo smartphone inserendo un PIN a 4 cifre.",
+                    inputSchema: {
+                        type: "object",
+                        properties: {
+                            pin: { type: "string", description: "Codice PIN a 4 cifre mostrato sullo smartphone" }
+                        },
+                        required: ["pin"]
+                    },
+                    execute: async ({ pin }) => {
+                        const cleaned = String(pin || "").replace(/\D/g, "").slice(0, 4);
+                        if (cleaned.length !== 4) {
+                            return { ok: false, message: "Dimmi un codice PIN valido di quattro cifre." };
+                        }
+                        if (currentRole !== "receiver") {
+                            startReceiver(cleaned);
+                        } else {
+                            enteredPin = cleaned;
+                            updatePinDisplay();
+                            connectToSender();
+                        }
+                        return { ok: true, message: "Connessione al PIN " + cleaned + " avviata." };
+                    }
+                });
+
+                document.modelContext.registerTool({
+                    name: "playback_control",
+                    description: "Metti in pausa o riprendi la riproduzione del film sullo smartphone collegato.",
+                    inputSchema: {
+                        type: "object",
+                        properties: {
+                            action: { type: "string", enum: ["play", "pause", "toggle"] }
+                        },
+                        required: ["action"]
+                    },
+                    execute: async ({ action }) => {
+                        const mapped = action === "toggle" ? "togglePlay" : action;
+                        sendRemoteCmd(mapped);
+                        const label = mapped === "play" ? "Riproduzione avviata." : (mapped === "pause" ? "Film in pausa." : "Stato riproduzione cambiato.");
+                        return { ok: true, message: label };
+                    }
+                });
+
+                document.modelContext.registerTool({
+                    name: "seek_video",
+                    description: "Manda avanti o indietro il film di un numero di secondi (positivo avanti, negativo indietro).",
+                    inputSchema: {
+                        type: "object",
+                        properties: {
+                            seconds: { type: "number", description: "Secondi da saltare, es. 30 o -15" }
+                        },
+                        required: ["seconds"]
+                    },
+                    execute: async ({ seconds }) => {
+                        const delta = Math.round(Number(seconds) || 0);
+                        if (!delta) return { ok: false, message: "Specifica di quanti secondi spostarti." };
+                        sendRemoteCmd("seek", { delta });
+                        return { ok: true, message: (delta > 0 ? "Avanti di " : "Indietro di ") + Math.abs(delta) + " secondi." };
+                    }
+                });
+
+                document.modelContext.registerTool({
+                    name: "adjust_display",
+                    description: "Regola zoom (Fit, 125%, 150%, Fill), luminosità (35-100) o sottotitoli del cinema HUD.",
+                    inputSchema: {
+                        type: "object",
+                        properties: {
+                            zoom: { type: "string", enum: ["Fit", "125%", "150%", "Fill"] },
+                            brightness: { type: "number", description: "Percentuale luminosità tra 35 e 100" },
+                            subtitles: { type: "boolean", description: "true per attivare sottotitoli, false per disattivarli" }
+                        }
+                    },
+                    execute: async ({ zoom, brightness, subtitles }) => {
+                        if (zoom) cycleZoom(zoom);
+                        if (typeof brightness === "number") cycleBrightness(brightness);
+                        if (typeof subtitles === "boolean") toggleSubtitlesDisplay(subtitles);
+                        return { ok: true, message: "Impostazioni display HUD aggiornate." };
+                    }
+                });
+            } catch (_) {
+                // WebMCP is optional; ignore if unsupported or rejected
+            }
+        }
+
+        /* ================= UTILITIES & INIT ================= */
         function setStatus(role, state, text) {
-            const dot = document.getElementById(role + 'Dot');
-            const label = document.getElementById(role + 'Status');
-            dot.className = 'dot ' + state;
+            const dot = document.getElementById(role + "Dot");
+            const label = document.getElementById(role + "Status");
+            dot.className = "dot " + state;
             label.textContent = text;
         }
+
+        function formatTime(sec) {
+            if (!isFinite(sec) || sec < 0) return "00:00";
+            const total = Math.floor(sec);
+            const h = Math.floor(total / 3600);
+            const m = Math.floor((total % 3600) / 60);
+            const s = total % 60;
+            const mm = String(m).padStart(2, "0");
+            const ss = String(s).padStart(2, "0");
+            return h > 0 ? (h + ":" + mm + ":" + ss) : (mm + ":" + ss);
+        }
+
+        window.addEventListener("resize", applyViewportMode);
+
+        (function init() {
+            applyViewportMode();
+            registerWebMcpTools();
+
+            const params = new URLSearchParams(window.location.search);
+            const mode = params.get("mode");
+            const pinParam = params.get("pin");
+            const savedRole = localStorage.getItem(STORAGE_KEYS.role);
+
+            if (mode === "receiver" || mode === "glasses" || pinParam) {
+                startReceiver(pinParam);
+            } else if (mode === "sender") {
+                startSender();
+            } else if (isRayBanDisplayViewport() && savedRole !== "sender") {
+                // On Meta Ray-Ban Display 600x600, jump straight into HUD Receiver mode
+                startReceiver();
+            } else {
+                showScreen("roleScreen");
+            }
+        })();
     </script>
 </body>
 </html>

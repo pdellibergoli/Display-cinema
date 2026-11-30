@@ -1,0 +1,8 @@
+# Android / Gradle build outputs
+android-sender/.gradle/
+android-sender/build/
+android-sender/app/build/
+android-sender/local.properties
+android-sender/.idea/
+*.iml
+.DS_Store

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#000000"/>
+  <rect x="28" y="28" width="456" height="456" rx="92" fill="none" stroke="#00e676" stroke-width="14"/>
+  <!-- Stylized glasses frame -->
+  <rect x="74" y="182" width="152" height="114" rx="28" fill="#0a1f14" stroke="#00e676" stroke-width="16"/>
+  <rect x="286" y="182" width="152" height="114" rx="28" fill="#0a1f14" stroke="#00e676" stroke-width="16"/>
+  <path d="M226 226 C244 206, 268 206, 286 226" fill="none" stroke="#00e676" stroke-width="16" stroke-linecap="round"/>
+  <!-- Play triangle inside right lens (HUD display lens) -->
+  <polygon points="342,212 342,266 394,239" fill="#00e676"/>
+  <!-- Subtle cinema waves on left -->
+  <circle cx="150" cy="239" r="14" fill="#00e676" opacity="0.85"/>
+  <text x="256" y="392" text-anchor="middle" fill="#ffffff" font-family="system-ui, -apple-system, sans-serif" font-size="54" font-weight="800" letter-spacing="6">CINEMA</text>
+</svg>

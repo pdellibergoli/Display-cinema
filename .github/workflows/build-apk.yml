@@ -1,0 +1,72 @@
+name: Build & Publish Android Sender APK
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'android-sender/**'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Build Debug APK
+        working-directory: android-sender
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare APK asset
+        run: cp android-sender/app/build/outputs/apk/debug/app-debug.apk HUD-Cinema-Sender.apk
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HUD-Cinema-Sender-APK
+          path: HUD-Cinema-Sender.apk
+          retention-days: 90
+
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="latest"
+          TITLE="HUD Cinema Sender (Latest APK)"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+
+          cat <<EOF > release_notes.md
+          APK Android Sender per trasmettere film locali e sottotitoli (\`.srt\` / \`.vtt\`) dallo smartphone ai **Meta Ray-Ban Display** anche a schermo spento.
+
+          - **Commit**: \`${SHORT_SHA}\`
+          - **Come installare**: scarica \`HUD-Cinema-Sender.apk\` dallo smartphone Android e aprilo per installare.
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" HUD-Cinema-Sender.apk --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes-file release_notes.md
+          else
+            gh release create "$TAG" HUD-Cinema-Sender.apk \
+              --title "$TITLE" \
+              --notes-file release_notes.md \
+              --target "${GITHUB_SHA}"
+          fi

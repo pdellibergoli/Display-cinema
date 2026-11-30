@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>HUD Cinema Android Engine</title>
+    <script src="./peerjs.min.js"></script>
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background: #000000;
+            overflow: hidden;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        video {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            background: #000000;
+        }
+        #placeholder {
+            position: absolute;
+            color: #555555;
+            font-family: sans-serif;
+            font-size: 13px;
+            text-align: center;
+            padding: 12px;
+        }
+    </style>
+</head>
+<body>
+    <div id="placeholder">Anteprima video pronta</div>
+    <video id="video" playsinline preload="metadata"></video>
+
+    <script>
+        /* =========================================================================
+           HUD CINEMA ANDROID SENDER ENGINE
+           Speaks the exact same PeerJS + JSON DataChannel protocol as index.html
+           on Meta Ray-Ban Display!
+           ========================================================================= */
+        const PREFIX = "hud-meta-cinema-";
+        const PEER_CONFIG = {
+            debug: 1,
+            config: {
+                iceServers: [
+                    { urls: "stun:stun.l.google.com:19302" },
+                    { urls: "stun:stun1.l.google.com:19302" },
+                    { urls: "stun:stun2.l.google.com:19302" }
+                ]
+            }
+        };
+
+        const videoEl = document.getElementById("video");
+        const placeholderEl = document.getElementById("placeholder");
+
+        let peer = null;
+        let activeDataConn = null;
+        let currentCall = null;
+        let currentPin = "";
+        let currentTitle = "";
+        let localAudioMuted = true;
+        let qualityMode = "600p";
+        let audioCtx = null;
+        let audioSourceNode = null;
+        let audioDestNode = null;
+        let subtitleCues = [];
+        let lastSentSubtitle = "";
+        let lastStatePushAt = 0;
+
+        function notifyNativeStatus(state, message) {
+            if (window.CinemaBridge) {
+                window.CinemaBridge.onStatus(state, message);
+            }
+        }
+
+        function notifyNativePin(pin) {
+            if (window.CinemaBridge) {
+                window.CinemaBridge.onPinChanged(pin);
+            }
+        }
+
+        function notifyNativePlayback() {
+            if (window.CinemaBridge) {
+                window.CinemaBridge.onPlaybackState(
+                    currentTitle || "",
+                    videoEl.currentTime || 0,
+                    isFinite(videoEl.duration) ? videoEl.duration : 0,
+                    videoEl.paused,
+                    Boolean(activeDataConn && activeDataConn.open)
+                );
+            }
+        }
+
+        function initPeer(pin) {
+            currentPin = String(pin || "");
+            if (currentCall) { try { currentCall.close(); } catch (_) {} currentCall = null; }
+            if (activeDataConn) { try { activeDataConn.close(); } catch (_) {} activeDataConn = null; }
+            if (peer) { try { peer.destroy(); } catch (_) {} peer = null; }
+
+            notifyNativeStatus("connecting", "Connessione al server P2P...");
+            peer = new Peer(PREFIX + currentPin, PEER_CONFIG);
+
+            peer.on("open", () => {
+                notifyNativePin(currentPin);
+                notifyNativeStatus("ready", "Pronto! Inserisci PIN " + currentPin + " sui Ray-Ban Display.");
+            });
+
+            peer.on("connection", (conn) => {
+                if (activeDataConn && activeDataConn !== conn) {
+                    try { activeDataConn.close(); } catch (_) {}
+                }
+                activeDataConn = conn;
+                notifyNativeStatus("ready", "Ray-Ban Display connessi! Avvio stream...");
+
+                conn.on("open", () => {
+                    pushState(true);
+                    notifyNativePlayback();
+                    if (videoEl.src) {
+                        initiateCall(conn.peer);
+                    } else {
+                        sendData({ type: "info", message: "Occhiali collegati: seleziona un film sull'app Android!" });
+                    }
+                });
+
+                conn.on("data", (msg) => handleRemoteCommand(msg));
+
+                conn.on("close", () => {
+                    if (activeDataConn === conn) {
+                        activeDataConn = null;
+                        notifyNativeStatus("ready", "Occhiali disconnessi. In attesa di riconnessione...");
+                        notifyNativePlayback();
+                    }
+                });
+            });
+
+            peer.on("error", (err) => {
+                if (err.type === "unavailable-id") {
+                    const nextPin = String(Math.floor(1000 + Math.random() * 9000));
+                    initPeer(nextPin);
+                    return;
+                }
+                notifyNativeStatus("error", "Errore P2P: " + err.type);
+            });
+        }
+
+        function ensureAudioRouting() {
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return false;
+                if (!audioCtx) {
+                    audioCtx = new AudioCtx();
+                    audioSourceNode = audioCtx.createMediaElementSource(videoEl);
+                    audioDestNode = audioCtx.createMediaStreamDestination();
+                    audioSourceNode.connect(audioDestNode);
+                    if (!localAudioMuted) {
+                        audioSourceNode.connect(audioCtx.destination);
+                    }
+                }
+                if (audioCtx.state === "suspended") {
+                    audioCtx.resume().catch(() => {});
+                }
+                return true;
+            } catch (_) {
+                return false;
+            }
+        }
+
+        function setLocalAudioMuted(muted) {
+            localAudioMuted = Boolean(muted);
+            if (audioCtx && audioSourceNode) {
+                try {
+                    if (localAudioMuted) {
+                        audioSourceNode.disconnect(audioCtx.destination);
+                    } else {
+                        audioSourceNode.connect(audioCtx.destination);
+                    }
+                } catch (_) {}
+            }
+        }
+
+        function setQualityMode(mode) {
+            qualityMode = mode === "high" ? "high" : "600p";
+            applyBitrate();
+        }
+
+        function applyBitrate() {
+            if (!currentCall || !currentCall.peerConnection) return;
+            const maxBitrate = qualityMode === "600p" ? 1400000 : 4000000;
+            currentCall.peerConnection.getSenders().forEach(sender => {
+                if (sender.track && sender.track.kind === "video") {
+                    const params = sender.getParameters();
+                    if (!params.encodings || params.encodings.length === 0) {
+                        params.encodings = [{}];
+                    }
+                    params.encodings[0].maxBitrate = maxBitrate;
+                    if (qualityMode === "600p") {
+                        params.encodings[0].scaleResolutionDownBy =
+                            videoEl.videoWidth > 720 ? Math.max(1, videoEl.videoWidth / 600) : 1;
+                    } else {
+                        params.encodings[0].scaleResolutionDownBy = 1;
+                    }
+                    sender.setParameters(params).catch(() => {});
+                }
+            });
+        }
+
+        function loadVideo(url, title) {
+            currentTitle = title || "Film";
+            placeholderEl.style.display = "none";
+            videoEl.src = url;
+            ensureAudioRouting();
+
+            const onReady = () => {
+                videoEl.removeEventListener("loadeddata", onReady);
+                pushState(true);
+                notifyNativePlayback();
+                if (activeDataConn && activeDataConn.open) {
+                    initiateCall(activeDataConn.peer);
+                }
+            };
+            videoEl.addEventListener("loadeddata", onReady);
+            videoEl.play().then(() => {
+                notifyNativePlayback();
+            }).catch(() => {});
+        }
+
+        async function loadSubtitleUrl(url) {
+            try {
+                const resp = await fetch(url, { cache: "no-store" });
+                const text = await resp.text();
+                subtitleCues = parseSubtitles(text);
+                lastSentSubtitle = "";
+                if (window.CinemaBridge) {
+                    window.CinemaBridge.onSubtitlesLoaded(subtitleCues.length);
+                }
+                sendData({ type: "info", message: "Sottotitoli caricati (" + subtitleCues.length + ")" });
+                syncSubtitle(videoEl.currentTime || 0);
+            } catch (_) {
+                subtitleCues = [];
+            }
+        }
+
+        function initiateCall(remotePeerId) {
+            const rawStream = videoEl.captureStream
+                ? videoEl.captureStream(30)
+                : (videoEl.mozCaptureStream ? videoEl.mozCaptureStream(30) : null);
+            if (!rawStream) {
+                notifyNativeStatus("error", "captureStream non disponibile su questo WebView.");
+                return;
+            }
+
+            let outStream = rawStream;
+            if (ensureAudioRouting() && audioDestNode) {
+                outStream = new MediaStream([
+                    ...rawStream.getVideoTracks(),
+                    ...audioDestNode.stream.getAudioTracks()
+                ]);
+            }
+
+            if (currentCall) {
+                try { currentCall.close(); } catch (_) {}
+            }
+            currentCall = peer.call(remotePeerId, outStream);
+            if (currentCall) {
+                setTimeout(applyBitrate, 1200);
+                notifyNativeStatus("ready", "Trasmissione attiva verso Ray-Ban Display!");
+                pushState(true);
+            }
+        }
+
+        function resendStream() {
+            if (activeDataConn && activeDataConn.open && videoEl.src) {
+                initiateCall(activeDataConn.peer);
+            }
+        }
+
+        function togglePlay() {
+            ensureAudioRouting();
+            if (!videoEl.src) return;
+            if (videoEl.paused) {
+                videoEl.play().catch(() => {});
+            } else {
+                videoEl.pause();
+            }
+            pushState(true);
+            notifyNativePlayback();
+        }
+
+        function playVideo() {
+            ensureAudioRouting();
+            if (!videoEl.src) return;
+            videoEl.play().catch(() => {});
+            pushState(true);
+            notifyNativePlayback();
+        }
+
+        function pauseVideo() {
+            if (!videoEl.src) return;
+            videoEl.pause();
+            pushState(true);
+            notifyNativePlayback();
+        }
+
+        function seekDelta(seconds) {
+            if (!isFinite(videoEl.duration)) return;
+            videoEl.currentTime = Math.max(0, Math.min(videoEl.duration, (videoEl.currentTime || 0) + seconds));
+            syncSubtitle(videoEl.currentTime);
+            pushState(true);
+            notifyNativePlayback();
+        }
+
+        function seekToFraction(fraction) {
+            if (!isFinite(videoEl.duration)) return;
+            videoEl.currentTime = Math.max(0, Math.min(videoEl.duration, fraction * videoEl.duration));
+            syncSubtitle(videoEl.currentTime);
+            pushState(true);
+            notifyNativePlayback();
+        }
+
+        function handleRemoteCommand(msg) {
+            if (!msg || msg.type !== "cmd") return;
+            switch (msg.action) {
+                case "togglePlay": togglePlay(); break;
+                case "play": playVideo(); break;
+                case "pause": pauseVideo(); break;
+                case "seek":
+                    if (typeof msg.delta === "number") seekDelta(msg.delta);
+                    break;
+                case "seekTo":
+                    if (typeof msg.time === "number" && isFinite(videoEl.duration)) {
+                        videoEl.currentTime = Math.max(0, Math.min(videoEl.duration, msg.time));
+                        pushState(true);
+                        notifyNativePlayback();
+                    }
+                    break;
+                case "requestState": pushState(true); break;
+                case "requestStream": resendStream(); break;
+            }
+        }
+
+        function sendData(payload) {
+            if (activeDataConn && activeDataConn.open) {
+                try { activeDataConn.send(payload); } catch (_) {}
+            }
+        }
+
+        function pushState(force) {
+            const now = Date.now();
+            if (!force && now - lastStatePushAt < 850) return;
+            lastStatePushAt = now;
+            sendData({
+                type: "state",
+                title: currentTitle || "Film",
+                currentTime: videoEl.currentTime || 0,
+                duration: isFinite(videoEl.duration) ? videoEl.duration : 0,
+                paused: videoEl.paused,
+                source: "android"
+            });
+        }
+
+        function parseSubtitles(raw) {
+            const cues = [];
+            const normalized = raw.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+            const blocks = normalized.split(/\n{2,}/);
+            for (const block of blocks) {
+                const lines = block.trim().split("\n").filter(Boolean);
+                const idx = lines.findIndex(l => l.includes("-->"));
+                if (idx === -1) continue;
+                const parts = lines[idx].split("-->");
+                const start = parseTs(parts[0].trim());
+                const end = parseTs(parts[1].trim().split(/\s+/)[0]);
+                if (isNaN(start) || isNaN(end)) continue;
+                const text = lines.slice(idx + 1).join("\n").replace(/<[^>]+>/g, "").trim();
+                if (text) cues.push({ start, end, text });
+            }
+            cues.sort((a, b) => a.start - b.start);
+            return cues;
+        }
+
+        function parseTs(str) {
+            const p = str.replace(",", ".").split(":").map(Number);
+            if (p.some(isNaN)) return NaN;
+            if (p.length === 3) return p[0] * 3600 + p[1] * 60 + p[2];
+            if (p.length === 2) return p[0] * 60 + p[1];
+            return NaN;
+        }
+
+        function syncSubtitle(t) {
+            if (!subtitleCues.length) return;
+            let active = "";
+            for (let i = 0; i < subtitleCues.length; i++) {
+                const c = subtitleCues[i];
+                if (t >= c.start && t <= c.end) { active = c.text; break; }
+                if (c.start > t) break;
+            }
+            if (active !== lastSentSubtitle) {
+                lastSentSubtitle = active;
+                sendData({ type: "subtitle", text: active });
+            }
+        }
+
+        videoEl.addEventListener("timeupdate", () => {
+            syncSubtitle(videoEl.currentTime || 0);
+            pushState(false);
+            notifyNativePlayback();
+        });
+        videoEl.addEventListener("play", () => { pushState(true); notifyNativePlayback(); });
+        videoEl.addEventListener("pause", () => { pushState(true); notifyNativePlayback(); });
+        videoEl.addEventListener("loadedmetadata", () => { pushState(true); notifyNativePlayback(); });
+
+        window.HudEngine = {
+            initPeer,
+            loadVideo,
+            loadSubtitleUrl,
+            togglePlay,
+            playVideo,
+            pauseVideo,
+            seekDelta,
+            seekToFraction,
+            setLocalAudioMuted,
+            setQualityMode,
+            resendStream
+        };
+
+        if (window.CinemaBridge) {
+            window.CinemaBridge.onEngineReady();
+        }
+    </script>
+</body>
+</html>
