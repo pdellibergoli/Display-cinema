@@ -607,6 +607,38 @@
             display: block;
         }
 
+        #ytRelockBtn {
+            display: none;
+            position: absolute;
+            top: 12px;
+            right: 12px;
+            z-index: 6;
+            background: rgba(0, 0, 0, 0.92);
+            border: 2px solid var(--primary);
+            color: var(--primary);
+            padding: 8px 14px;
+            border-radius: 20px;
+            font-size: 0.82rem;
+            font-weight: 700;
+            cursor: pointer;
+        }
+
+        #ytRelockBtn.active {
+            display: block;
+        }
+
+        .hud-yt-row {
+            display: none;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 6px;
+            width: 100%;
+            margin-top: 2px;
+        }
+
+        .hud-yt-row.active {
+            display: grid;
+        }
+
         .yt-input-row {
             display: flex;
             gap: 8px;
@@ -949,6 +981,7 @@
         <video id="remoteVideo" autoplay playsinline></video>
         <div id="ytStage"><div id="ytPlayerMount"></div></div>
         <div id="ytClickShield"></div>
+        <button id="ytRelockBtn" type="button" onclick="event.stopPropagation(); setYouTubeInteractMode(false)">&#128274; Controlli HUD</button>
 
         <div id="hudOsd" class="hud-osd hidden">
             <div class="hud-osd-top">
@@ -970,6 +1003,10 @@
                 <button id="hudBtnBright" class="hud-mini-btn" onclick="cycleBrightness()">&#9728; 100%</button>
                 <button id="hudBtnSubs" class="hud-mini-btn accent" onclick="toggleSubtitlesDisplay()">CC ON</button>
                 <button id="hudBtnExit" class="hud-mini-btn danger" onclick="exitHud()">&#10005; Esci</button>
+            </div>
+            <div id="hudYtExtraRow" class="hud-yt-row">
+                <button id="hudBtnYtInteract" class="hud-mini-btn" onclick="setYouTubeInteractMode(true)">&#128275; Interagisci con YouTube</button>
+                <button id="hudBtnYtLogin" class="hud-mini-btn accent" onclick="openYouTubeSignIn()">&#128273; Accedi a YouTube</button>
             </div>
             <div class="hud-controls-legend">&larr;/&rarr; &plusmn;15s &bull; OK Play/Pausa &bull; &uarr; Zoom &bull; &darr; Menu</div>
         </div>
@@ -2057,7 +2094,7 @@
                 ytPlayer = new YT.Player("ytPlayerMount", {
                     width: "100%",
                     height: "100%",
-                    host: "https://www.youtube-nocookie.com",
+                    host: "https://www.youtube.com",
                     videoId,
                     playerVars,
                     events: {
@@ -2095,9 +2132,41 @@
                         }
                     }
                 });
+                document.getElementById("hudYtExtraRow").classList.add("active");
             } catch (err) {
                 showHudOsd("Impossibile caricare YouTube. Verifica la connessione.", 4000);
             }
+        }
+
+        let ytInteractMode = false;
+
+        function setYouTubeInteractMode(enabled) {
+            ytInteractMode = Boolean(enabled) && receiverMode === "youtube";
+            const shield = document.getElementById("ytClickShield");
+            const relockBtn = document.getElementById("ytRelockBtn");
+            if (ytInteractMode) {
+                shield.classList.remove("active");
+                relockBtn.classList.add("active");
+                setHudControlsVisible(false);
+                showHudOsd("Modalità interazione YouTube attiva", 3000);
+            } else {
+                if (receiverMode === "youtube") {
+                    shield.classList.add("active");
+                }
+                relockBtn.classList.remove("active");
+                showHudOsd("Controlli HUD Neural Band riattivati", 2000);
+            }
+        }
+
+        function openYouTubeSignIn() {
+            const returnUrl = window.location.href;
+            const signInUrl = "https://accounts.google.com/ServiceLogin?service=youtube&continue=" +
+                encodeURIComponent("https://m.youtube.com/");
+            showHudOsd("Apertura accesso YouTube... Dopo il login torna indietro.", 3500);
+            setTimeout(() => {
+                window.location.href = signInUrl;
+            }, 400);
+            void returnUrl;
         }
 
         function startYouTubeStatePolling() {
@@ -2173,6 +2242,7 @@
         }
 
         function stopYouTubeOnHud() {
+            ytInteractMode = false;
             clearInterval(ytPollTimer);
             ytPollTimer = null;
             if (ytPlayer) {
@@ -2184,6 +2254,8 @@
             if (mount) mount.innerHTML = "";
             document.getElementById("ytStage").classList.remove("active");
             document.getElementById("ytClickShield").classList.remove("active");
+            document.getElementById("ytRelockBtn").classList.remove("active");
+            document.getElementById("hudYtExtraRow").classList.remove("active");
             ytCurrentVideoId = "";
         }
 
@@ -2397,6 +2469,10 @@
             "hudBtnSubs",
             "hudBtnExit"
         ];
+        const HUD_YT_CONTROL_IDS = [
+            "hudBtnYtInteract",
+            "hudBtnYtLogin"
+        ];
 
         document.addEventListener("keydown", (e) => {
             // Allow label file pickers to open with Enter/Space
@@ -2427,6 +2503,15 @@
             // Fullscreen HUD playback controls (Neural Band & Temple CapTouch D-pad)
             if (!isHudActive()) return;
 
+            // In YouTube direct interaction mode, let the user navigate inside YouTube; Escape re-locks HUD
+            if (ytInteractMode) {
+                if (e.key === "Escape") {
+                    e.preventDefault();
+                    setYouTubeInteractMode(false);
+                }
+                return;
+            }
+
             if (!controlsVisible) {
                 switch (e.key) {
                     case "Enter":
@@ -2453,18 +2538,42 @@
                         break;
                 }
             } else {
-                const idx = HUD_CONTROL_IDS.indexOf(document.activeElement ? document.activeElement.id : "");
+                const activeId = document.activeElement ? document.activeElement.id : "";
+                const inTopRow = HUD_CONTROL_IDS.indexOf(activeId);
+                const inYtRow = HUD_YT_CONTROL_IDS.indexOf(activeId);
+                const ytRowActive = document.getElementById("hudYtExtraRow").classList.contains("active");
+
                 if (e.key === "ArrowRight") {
                     e.preventDefault();
-                    const next = HUD_CONTROL_IDS[(idx + 1 + HUD_CONTROL_IDS.length) % HUD_CONTROL_IDS.length];
-                    document.getElementById(next).focus();
+                    if (inYtRow >= 0) {
+                        document.getElementById(HUD_YT_CONTROL_IDS[(inYtRow + 1) % HUD_YT_CONTROL_IDS.length]).focus();
+                    } else {
+                        const next = HUD_CONTROL_IDS[(inTopRow + 1 + HUD_CONTROL_IDS.length) % HUD_CONTROL_IDS.length];
+                        document.getElementById(next).focus();
+                    }
                     resetHudControlsTimer();
                 } else if (e.key === "ArrowLeft") {
                     e.preventDefault();
-                    const prev = HUD_CONTROL_IDS[(idx - 1 + HUD_CONTROL_IDS.length) % HUD_CONTROL_IDS.length];
-                    document.getElementById(prev).focus();
+                    if (inYtRow >= 0) {
+                        document.getElementById(HUD_YT_CONTROL_IDS[(inYtRow - 1 + HUD_YT_CONTROL_IDS.length) % HUD_YT_CONTROL_IDS.length]).focus();
+                    } else {
+                        const prev = HUD_CONTROL_IDS[(inTopRow - 1 + HUD_CONTROL_IDS.length) % HUD_CONTROL_IDS.length];
+                        document.getElementById(prev).focus();
+                    }
                     resetHudControlsTimer();
-                } else if (e.key === "ArrowUp" || e.key === "Escape") {
+                } else if (e.key === "ArrowDown" && ytRowActive && inYtRow === -1) {
+                    e.preventDefault();
+                    document.getElementById(HUD_YT_CONTROL_IDS[0]).focus();
+                    resetHudControlsTimer();
+                } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    if (inYtRow >= 0) {
+                        document.getElementById(HUD_CONTROL_IDS[0]).focus();
+                        resetHudControlsTimer();
+                    } else {
+                        setHudControlsVisible(false);
+                    }
+                } else if (e.key === "Escape") {
                     e.preventDefault();
                     setHudControlsVisible(false);
                 } else if (e.key === "Enter" || e.key === " ") {
