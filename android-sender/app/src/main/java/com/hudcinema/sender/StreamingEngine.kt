@@ -21,6 +21,11 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import kotlin.random.Random
 
+data class YouTubeLinkInfo(
+    val videoId: String,
+    val startSeconds: Int = 0
+)
+
 data class StreamUiState(
     val pin: String = "----",
     val statusLevel: String = "connecting", // "connecting" | "ready" | "error"
@@ -34,7 +39,8 @@ data class StreamUiState(
     val paused: Boolean = true,
     val glassesConnected: Boolean = false,
     val localAudioMuted: Boolean = true,
-    val qualityMode: String = "600p" // "600p" | "high"
+    val qualityMode: String = "600p", // "600p" | "high"
+    val activeSourceMode: String = "webrtc" // "webrtc" | "youtube"
 )
 
 object StreamingEngine {
@@ -52,6 +58,7 @@ object StreamingEngine {
     private var webView: BackgroundWebView? = null
     private var engineReady: Boolean = false
     private var initialized: Boolean = false
+    private var queuedYouTube: Triple<String, Int, String>? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     fun ensureInitialized(context: Context) {
@@ -140,8 +147,9 @@ object StreamingEngine {
         val title = name.substringBeforeLast('.')
         server.videoUri = uri
         server.videoFileName = name
+        queuedYouTube = null
 
-        _state.update { it.copy(videoName = name, title = title) }
+        _state.update { it.copy(videoName = name, title = title, activeSourceMode = "webrtc") }
         val url = "http://127.0.0.1:${server.port}/video?v=${System.currentTimeMillis()}"
         evalJs("window.HudEngine && window.HudEngine.loadVideo(${JSONObject.quote(url)}, ${JSONObject.quote(title)});")
         CinemaStreamingService.startOrUpdate(app)
@@ -156,6 +164,36 @@ object StreamingEngine {
         _state.update { it.copy(subtitleName = name, subtitleCount = 0) }
         val url = "http://127.0.0.1:${server.port}/subtitle?v=${System.currentTimeMillis()}"
         evalJs("window.HudEngine && window.HudEngine.loadSubtitleUrl(${JSONObject.quote(url)});")
+    }
+
+    fun sendYouTube(rawInput: String, optionalTitle: String = ""): Boolean {
+        val info = extractYouTubeInfo(rawInput) ?: return false
+        val app = appContext ?: return false
+        val label = optionalTitle.ifBlank { "YouTube • ${info.videoId}" }
+
+        _state.update {
+            it.copy(
+                title = label,
+                activeSourceMode = "youtube",
+                statusLevel = if (it.glassesConnected) "ready" else "connecting",
+                statusText = if (it.glassesConnected) {
+                    "YouTube inviato agli occhiali (${info.videoId})!"
+                } else {
+                    "YouTube pronto (${info.videoId}): connetti gli occhiali con PIN ${it.pin}"
+                }
+            )
+        }
+
+        if (engineReady) {
+            evalJs(
+                "window.HudEngine && window.HudEngine.sendYouTube(" +
+                    "${JSONObject.quote(info.videoId)}, ${info.startSeconds}, ${JSONObject.quote(optionalTitle)});"
+            )
+        } else {
+            queuedYouTube = Triple(info.videoId, info.startSeconds, optionalTitle)
+        }
+        CinemaStreamingService.startOrUpdate(app)
+        return true
     }
 
     fun togglePlay() {
@@ -190,6 +228,7 @@ object StreamingEngine {
     fun shutdown() {
         initialized = false
         engineReady = false
+        queuedYouTube = null
         mainHandler.post {
             val wv = webView
             webView = null
@@ -229,6 +268,15 @@ object StreamingEngine {
             evalJs("window.HudEngine.setLocalAudioMuted(${st.localAudioMuted});")
             evalJs("window.HudEngine.setQualityMode(${JSONObject.quote(st.qualityMode)});")
             evalJs("window.HudEngine.initPeer(${JSONObject.quote(st.pin)});")
+
+            val queued = queuedYouTube
+            if (queued != null) {
+                queuedYouTube = null
+                evalJs(
+                    "window.HudEngine.sendYouTube(" +
+                        "${JSONObject.quote(queued.first)}, ${queued.second}, ${JSONObject.quote(queued.third)});"
+                )
+            }
         }
 
         @JavascriptInterface
@@ -271,6 +319,63 @@ object StreamingEngine {
         fun onSubtitlesLoaded(count: Int) {
             _state.update { it.copy(subtitleCount = count) }
         }
+    }
+
+    fun extractYouTubeInfo(rawInput: String): YouTubeLinkInfo? {
+        val text = rawInput.trim()
+        if (text.isEmpty()) return null
+
+        val idRegex = Regex("^[A-Za-z0-9_-]{11}$")
+        if (idRegex.matches(text)) {
+            return YouTubeLinkInfo(text, 0)
+        }
+
+        val urlRegex = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
+        val candidate = urlRegex.find(text)?.value ?: text
+
+        var videoId: String? = null
+        var startSec = 0
+
+        try {
+            val uri = Uri.parse(if (candidate.startsWith("http", true)) candidate else "https://$candidate")
+            val host = (uri.host ?: "").removePrefix("www.").lowercase()
+            if (host == "youtu.be") {
+                videoId = uri.pathSegments.firstOrNull()
+            } else if (host.endsWith("youtube.com") || host.endsWith("youtube-nocookie.com")) {
+                videoId = uri.getQueryParameter("v")
+                if (videoId.isNullOrBlank()) {
+                    val segs = uri.pathSegments
+                    if (segs.size >= 2 && segs[0] in setOf("shorts", "live", "embed", "v")) {
+                        videoId = segs[1]
+                    }
+                }
+            }
+            val tParam = uri.getQueryParameter("t") ?: uri.getQueryParameter("start")
+            if (!tParam.isNullOrBlank()) {
+                startSec = parseYouTubeTime(tParam)
+            }
+        } catch (_: Exception) {}
+
+        if (videoId == null) {
+            val fallback = Regex(
+                "(?:youtu\\.be/|youtube\\.com/(?:watch\\?.*v=|shorts/|live/|embed/))([A-Za-z0-9_-]{11})",
+                RegexOption.IGNORE_CASE
+            ).find(text)
+            videoId = fallback?.groupValues?.getOrNull(1)
+        }
+
+        return if (videoId != null && idRegex.matches(videoId)) {
+            YouTubeLinkInfo(videoId, startSec)
+        } else null
+    }
+
+    private fun parseYouTubeTime(raw: String): Int {
+        raw.toIntOrNull()?.let { return it.coerceAtLeast(0) }
+        var total = 0
+        Regex("(\\d+)h", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.toIntOrNull()?.let { total += it * 3600 }
+        Regex("(\\d+)m", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.toIntOrNull()?.let { total += it * 60 }
+        Regex("(\\d+)s", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1)?.toIntOrNull()?.let { total += it }
+        return total
     }
 
     fun formatTime(seconds: Double): String {

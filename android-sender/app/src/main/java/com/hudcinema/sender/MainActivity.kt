@@ -8,7 +8,9 @@ import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.SeekBar
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -17,11 +19,15 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.hudcinema.sender.databinding.ActivityMainBinding
 import kotlinx.coroutines.launch
+import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private var userSeeking = false
+    private var availableUpdate: UpdateInfo? = null
+    private var pendingInstallApk: File? = null
+    private var isDownloadingUpdate = false
 
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -54,6 +60,9 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        binding.tvVersionSubtitle.text =
+            "v${BuildConfig.VERSION_NAME} (build #${BuildConfig.VERSION_CODE}) • Meta Ray-Ban Display"
+
         requestNotificationsPermissionIfNeeded()
 
         StreamingEngine.ensureInitialized(applicationContext)
@@ -62,16 +71,48 @@ class MainActivity : AppCompatActivity() {
 
         setupControls()
         observeEngineState()
+
+        handleIncomingShareIntent(intent)
+        checkForGitHubUpdate(silent = true)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingShareIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
         StreamingEngine.attachPreview(binding.videoPreviewContainer)
+
+        // If the user just granted "Install unknown apps" permission, resume APK install automatically
+        val pending = pendingInstallApk
+        if (pending != null && pending.exists() && AppUpdater.canInstallPackages(this)) {
+            pendingInstallApk = null
+            AppUpdater.launchApkInstaller(this, pending)
+        }
     }
 
     override fun onDestroy() {
         StreamingEngine.detachPreview(binding.videoPreviewContainer)
         super.onDestroy()
+    }
+
+    private fun handleIncomingShareIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND || intent.type != "text/plain") return
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return
+        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim() ?: ""
+
+        binding.etYoutubeUrl.setText(sharedText)
+        val ok = StreamingEngine.sendYouTube(sharedText, subject)
+        if (ok) {
+            Toast.makeText(this, "YouTube pronto per i Ray-Ban Display!", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "Link condiviso non riconosciuto come video YouTube.", Toast.LENGTH_LONG).show()
+        }
+        // Prevent re-handling on activity recreation
+        intent.action = null
     }
 
     private fun requestNotificationsPermissionIfNeeded() {
@@ -87,8 +128,34 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupControls() {
+        binding.btnCheckUpdate.setOnClickListener {
+            checkForGitHubUpdate(silent = false)
+        }
+
+        binding.btnDismissUpdate.setOnClickListener {
+            binding.updateBanner.visibility = View.GONE
+        }
+
+        binding.btnInstallUpdate.setOnClickListener {
+            val update = availableUpdate ?: return@setOnClickListener
+            if (!isDownloadingUpdate) {
+                downloadAndInstallUpdate(update)
+            }
+        }
+
         binding.btnNewPin.setOnClickListener {
             StreamingEngine.regeneratePin()
+        }
+
+        binding.btnSendYoutube.setOnClickListener {
+            submitYouTubeInput()
+        }
+
+        binding.etYoutubeUrl.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEND || actionId == EditorInfo.IME_ACTION_DONE) {
+                submitYouTubeInput()
+                true
+            } else false
         }
 
         binding.btnPickVideo.setOnClickListener {
@@ -157,6 +224,82 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun submitYouTubeInput() {
+        val raw = binding.etYoutubeUrl.text?.toString().orEmpty()
+        if (!StreamingEngine.sendYouTube(raw)) {
+            Toast.makeText(this, "Incolla un link YouTube valido (youtube.com o youtu.be)", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun checkForGitHubUpdate(silent: Boolean) {
+        if (!silent) {
+            binding.btnCheckUpdate.isEnabled = false
+            binding.btnCheckUpdate.text = "..."
+        }
+        lifecycleScope.launch {
+            val info = AppUpdater.checkForUpdate()
+            binding.btnCheckUpdate.isEnabled = true
+            binding.btnCheckUpdate.text = "Aggiorna"
+
+            if (info != null) {
+                availableUpdate = info
+                val commitTag = if (info.commit.isNotBlank()) " • ${info.commit}" else ""
+                binding.tvUpdateTitle.text =
+                    "Nuova versione disponibile: v${info.versionName} (build #${info.versionCode}$commitTag)"
+                binding.tvUpdateNotes.text = info.notes
+                binding.btnInstallUpdate.isEnabled = true
+                binding.btnInstallUpdate.text = "Scarica e Aggiorna"
+                binding.updateBanner.visibility = View.VISIBLE
+            } else if (!silent) {
+                Toast.makeText(
+                    this@MainActivity,
+                    "Hai già l'ultima versione (v${BuildConfig.VERSION_NAME} #${BuildConfig.VERSION_CODE})",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun downloadAndInstallUpdate(update: UpdateInfo) {
+        isDownloadingUpdate = true
+        binding.btnInstallUpdate.isEnabled = false
+        binding.btnInstallUpdate.text = "Download 0%..."
+
+        lifecycleScope.launch {
+            try {
+                val apkFile = AppUpdater.downloadApk(this@MainActivity, update.apkUrl) { pct ->
+                    runOnUiThread {
+                        binding.btnInstallUpdate.text = "Download $pct%..."
+                    }
+                }
+                isDownloadingUpdate = false
+                binding.btnInstallUpdate.isEnabled = true
+                binding.btnInstallUpdate.text = "Installa APK"
+
+                if (AppUpdater.canInstallPackages(this@MainActivity)) {
+                    AppUpdater.launchApkInstaller(this@MainActivity, apkFile)
+                } else {
+                    pendingInstallApk = apkFile
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Abilita 'Consenti da questa origine' per completare l'aggiornamento.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    AppUpdater.openInstallPermissionSettings(this@MainActivity)
+                }
+            } catch (e: Exception) {
+                isDownloadingUpdate = false
+                binding.btnInstallUpdate.isEnabled = true
+                binding.btnInstallUpdate.text = "Riprova download"
+                Toast.makeText(
+                    this@MainActivity,
+                    "Errore download aggiornamento: ${e.message}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
     private fun observeEngineState() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -207,7 +350,8 @@ class MainActivity : AppCompatActivity() {
                         binding.seekBar.progress = progress
                     }
 
-                    binding.tvOledTime.text = "$curStr / $durStr  •  Tocca per Play/Pausa"
+                    val prefix = if (st.activeSourceMode == "youtube") "YouTube • " else ""
+                    binding.tvOledTime.text = "$prefix$curStr / $durStr  •  Tocca per Play/Pausa"
                 }
             }
         }

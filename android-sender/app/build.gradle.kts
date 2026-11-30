@@ -3,6 +3,14 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val appVersionCodeProp = (project.findProperty("appVersionCode") as String?)?.toIntOrNull()
+    ?: System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+    ?: 2
+
+val appCommitProp = (project.findProperty("appCommit") as String?)
+    ?: System.getenv("GITHUB_SHA")?.take(7)
+    ?: "local"
+
 android {
     namespace = "com.hudcinema.sender"
     compileSdk = 35
@@ -11,13 +19,29 @@ android {
         applicationId = "com.hudcinema.sender"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = appVersionCodeProp
+        versionName = "1.1.0"
+
+        buildConfigField("String", "BUILD_COMMIT", "\"$appCommitProp\"")
+        buildConfigField("String", "GITHUB_REPO", "\"pdellibergoli/Display-cinema\"")
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("hud-cinema-signing.jks")
+            storePassword = System.getenv("SIGNING_STORE_PASSWORD") ?: "hudcinema2026"
+            keyAlias = System.getenv("SIGNING_KEY_ALIAS") ?: "hudcinema"
+            keyPassword = System.getenv("SIGNING_KEY_PASSWORD") ?: "hudcinema2026"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -36,6 +60,7 @@ android {
 
     buildFeatures {
         viewBinding = true
+        buildConfig = true
     }
 }
 

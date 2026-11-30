@@ -573,6 +573,73 @@
             transition: transform 0.18s ease, filter 0.18s ease;
         }
 
+        #ytStage {
+            display: none;
+            width: 100%;
+            height: 100%;
+            background: #000000;
+            align-items: center;
+            justify-content: center;
+            transition: transform 0.18s ease, filter 0.18s ease;
+        }
+
+        #ytStage.active {
+            display: flex;
+        }
+
+        #ytStage iframe {
+            width: 100%;
+            height: 100%;
+            border: 0;
+            background: #000000;
+        }
+
+        /* Prevents cross-origin YouTube iframe from trapping Meta Neural Band D-pad focus */
+        #ytClickShield {
+            display: none;
+            position: absolute;
+            inset: 0;
+            z-index: 1;
+            background: transparent;
+        }
+
+        #ytClickShield.active {
+            display: block;
+        }
+
+        .yt-input-row {
+            display: flex;
+            gap: 8px;
+            margin-top: 8px;
+        }
+
+        .yt-url-input {
+            flex: 1;
+            min-width: 0;
+            background: #050505;
+            border: 1.5px solid var(--border);
+            border-radius: 10px;
+            color: var(--text);
+            padding: 11px 12px;
+            font-size: 0.88rem;
+        }
+
+        .yt-send-btn {
+            background: #ff1744;
+            border: 1px solid #ff5252;
+            color: #ffffff;
+            padding: 11px 14px;
+            border-radius: 10px;
+            font-size: 0.86rem;
+            font-weight: 700;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+
+        .yt-send-btn:active {
+            opacity: 0.85;
+        }
+
         /* Top transient OSD (status, title, timecode, progress) */
         .hud-osd {
             position: absolute;
@@ -803,6 +870,14 @@
             </div>
         </div>
 
+        <div class="card">
+            <strong style="color: #ff5252; font-size: 0.92rem;">&#9654; YouTube diretto sugli occhiali</strong>
+            <div class="yt-input-row">
+                <input type="url" id="ytUrlInput" class="yt-url-input" placeholder="Incolla link YouTube (youtu.be, watch, shorts, live)...">
+                <button type="button" class="yt-send-btn" onclick="sendYouTubeFromInput()">Invia</button>
+            </div>
+        </div>
+
         <div id="senderPlayerCard" class="card" style="display: none;">
             <video id="localVideo" playsinline controls></video>
             <div class="time-row">
@@ -872,6 +947,8 @@
     <!-- FULLSCREEN HUD VIDEO RECEIVER -->
     <div id="hudPlayerContainer" onclick="toggleHudControls()">
         <video id="remoteVideo" autoplay playsinline></video>
+        <div id="ytStage"><div id="ytPlayerMount"></div></div>
+        <div id="ytClickShield"></div>
 
         <div id="hudOsd" class="hud-osd hidden">
             <div class="hud-osd-top">
@@ -907,10 +984,14 @@
                { type: "cmd", action: "togglePlay" | "play" | "pause" | "requestState" | "requestStream" }
                { type: "cmd", action: "seek", delta: number }
                { type: "cmd", action: "seekTo", time: number }
+               { type: "yt_state", videoId, title, currentTime, duration, paused }
+               { type: "yt_error", code, message }
            - Sender -> Receiver JSON messages:
                { type: "state", title: string, currentTime: number, duration: number, paused: boolean, source: "web"|"android" }
                { type: "subtitle", text: string }
                { type: "info", message: string }
+               { type: "youtube_load", videoId: string, startSeconds?: number, title?: string }
+               { type: "youtube_cmd", action: "togglePlay" | "play" | "pause" | "seek" | "seekTo" | "stop", delta?: number, time?: number }
            ========================================================================= */
 
         const PREFIX = "hud-meta-cinema-";
@@ -935,10 +1016,10 @@
         };
 
         const ZOOM_PRESETS = [
-            { label: "Fit", fit: "contain", scale: 1.0 },
-            { label: "125%", fit: "contain", scale: 1.25 },
-            { label: "150%", fit: "contain", scale: 1.5 },
-            { label: "Fill", fit: "cover", scale: 1.0 }
+            { label: "Fit", fit: "contain", scale: 1.0, ytScale: 1.0 },
+            { label: "125%", fit: "contain", scale: 1.25, ytScale: 1.25 },
+            { label: "150%", fit: "contain", scale: 1.5, ytScale: 1.5 },
+            { label: "Fill", fit: "cover", scale: 1.0, ytScale: 1.78 }
         ];
 
         const BRIGHT_PRESETS = [1.0, 0.75, 0.55, 0.35];
@@ -951,6 +1032,9 @@
         let senderRetries = 0;
 
         // Sender state
+        let senderMode = "webrtc"; // "webrtc" | "youtube"
+        let pendingYouTube = null; // { videoId, startSeconds, title }
+        let senderYtState = { title: "", currentTime: 0, duration: 0, paused: false };
         let currentObjectUrl = null;
         let currentTitle = "";
         let localAudioMuted = true;
@@ -965,6 +1049,11 @@
         let wakeLock = null;
 
         // Receiver state
+        let receiverMode = "webrtc"; // "webrtc" | "youtube"
+        let ytApiPromise = null;
+        let ytPlayer = null;
+        let ytPollTimer = null;
+        let ytCurrentVideoId = "";
         let enteredPin = "";
         let zoomIdx = parseInt(localStorage.getItem(STORAGE_KEYS.zoomIdx) || "0", 10) % ZOOM_PRESETS.length;
         let brightIdx = parseInt(localStorage.getItem(STORAGE_KEYS.brightIdx) || "0", 10) % BRIGHT_PRESETS.length;
@@ -981,6 +1070,62 @@
         const localVidEl = document.getElementById("localVideo");
         const remoteVidEl = document.getElementById("remoteVideo");
         const seekBar = document.getElementById("seekBar");
+
+        function extractYouTubeInfo(rawInput) {
+            const text = String(rawInput || "").trim();
+            if (!text) return null;
+
+            // Direct 11-char ID
+            if (/^[A-Za-z0-9_-]{11}$/.test(text)) {
+                return { videoId: text, startSeconds: 0 };
+            }
+
+            // Extract first URL if shared with surrounding text
+            const urlMatch = text.match(/https?:\/\/[^\s]+/i);
+            const candidate = urlMatch ? urlMatch[0] : text;
+
+            let videoId = null;
+            let startSeconds = 0;
+
+            try {
+                const u = new URL(candidate.startsWith("http") ? candidate : ("https://" + candidate));
+                const host = u.hostname.replace(/^www\./, "").toLowerCase();
+                if (host === "youtu.be") {
+                    videoId = u.pathname.replace(/^\//, "").split("/")[0];
+                } else if (host.endsWith("youtube.com") || host.endsWith("youtube-nocookie.com")) {
+                    if (u.searchParams.get("v")) {
+                        videoId = u.searchParams.get("v");
+                    } else {
+                        const m = u.pathname.match(/^\/(?:shorts|live|embed|v)\/([A-Za-z0-9_-]{11})/);
+                        if (m) videoId = m[1];
+                    }
+                }
+                const tParam = u.searchParams.get("t") || u.searchParams.get("start");
+                if (tParam) {
+                    startSeconds = parseYouTubeTimeParam(tParam);
+                }
+            } catch (_) {
+                const fallback = text.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?.*v=|shorts\/|live\/|embed\/))([A-Za-z0-9_-]{11})/i);
+                if (fallback) videoId = fallback[1];
+            }
+
+            if (videoId && /^[A-Za-z0-9_-]{11}$/.test(videoId)) {
+                return { videoId, startSeconds };
+            }
+            return null;
+        }
+
+        function parseYouTubeTimeParam(val) {
+            if (/^\d+$/.test(val)) return parseInt(val, 10);
+            let total = 0;
+            const h = val.match(/(\d+)h/i);
+            const m = val.match(/(\d+)m/i);
+            const s = val.match(/(\d+)s/i);
+            if (h) total += parseInt(h[1], 10) * 3600;
+            if (m) total += parseInt(m[1], 10) * 60;
+            if (s) total += parseInt(s[1], 10);
+            return total;
+        }
 
         /* ================= DEVICE DETECTION & BOOTSTRAP ================= */
         function isRayBanDisplayViewport() {
@@ -1144,16 +1289,42 @@
         }
 
         function handleSenderCommand(msg) {
-            if (!msg || msg.type !== "cmd") return;
+            if (!msg || typeof msg !== "object") return;
+            if (msg.type === "yt_state") {
+                senderYtState = {
+                    title: msg.title || senderYtState.title || "YouTube",
+                    currentTime: typeof msg.currentTime === "number" ? msg.currentTime : 0,
+                    duration: typeof msg.duration === "number" ? msg.duration : 0,
+                    paused: Boolean(msg.paused)
+                };
+                if (senderMode === "youtube") {
+                    if (senderYtState.duration > 0) {
+                        seekBar.value = (senderYtState.currentTime / senderYtState.duration) * 100;
+                    }
+                    document.getElementById("senderTimeCurrent").textContent = formatTime(senderYtState.currentTime);
+                    document.getElementById("senderTimeDuration").textContent = formatTime(senderYtState.duration);
+                    document.getElementById("playPauseBtn").textContent = senderYtState.paused ? "Play" : "Pausa";
+                    document.getElementById("oledTimeText").textContent =
+                        "YouTube • " + formatTime(senderYtState.currentTime) + " / " + formatTime(senderYtState.duration);
+                }
+                return;
+            }
+            if (msg.type === "yt_error") {
+                setStatus("sender", "error", msg.message || "Errore riproduzione YouTube sugli occhiali.");
+                return;
+            }
+            if (msg.type !== "cmd") return;
             switch (msg.action) {
                 case "togglePlay":
                     togglePlay();
                     break;
                 case "play":
-                    if (localVidEl.paused) togglePlay();
+                    if (senderMode === "youtube") sendDataToReceiver({ type: "youtube_cmd", action: "play" });
+                    else if (localVidEl.paused) togglePlay();
                     break;
                 case "pause":
-                    if (!localVidEl.paused) togglePlay();
+                    if (senderMode === "youtube") sendDataToReceiver({ type: "youtube_cmd", action: "pause" });
+                    else if (!localVidEl.paused) togglePlay();
                     break;
                 case "seek":
                     if (typeof msg.delta === "number") skipVideo(msg.delta);
@@ -1165,11 +1336,46 @@
                     }
                     break;
                 case "requestState":
-                    pushSenderState(true);
+                    if (senderMode === "youtube" && pendingYouTube) {
+                        sendDataToReceiver({ type: "youtube_load", ...pendingYouTube });
+                    } else {
+                        pushSenderState(true);
+                    }
                     break;
                 case "requestStream":
                     if (activeDataConn) streamVideoToPeer(activeDataConn.peer);
                     break;
+            }
+        }
+
+        function sendYouTubeFromInput() {
+            const input = document.getElementById("ytUrlInput");
+            const info = extractYouTubeInfo(input.value);
+            if (!info) {
+                setStatus("sender", "error", "Link YouTube non valido. Incolla un URL youtube.com o youtu.be.");
+                return;
+            }
+            sendYouTubeVideo(info.videoId, info.startSeconds, "");
+        }
+
+        function sendYouTubeVideo(videoId, startSeconds = 0, title = "") {
+            senderMode = "youtube";
+            pendingYouTube = { videoId, startSeconds: startSeconds || 0, title: title || "" };
+            stopScreenShare();
+            localVidEl.pause();
+            if (currentCall) {
+                try { currentCall.close(); } catch (_) {}
+                currentCall = null;
+            }
+            localVidEl.style.display = "none";
+            document.getElementById("senderPlayerCard").style.display = "block";
+            document.getElementById("playPauseBtn").textContent = "Pausa";
+
+            if (activeDataConn && activeDataConn.open) {
+                sendDataToReceiver({ type: "youtube_load", ...pendingYouTube });
+                setStatus("sender", "ready", "YouTube inviato agli occhiali (" + videoId + ")!");
+            } else {
+                setStatus("sender", "connecting", "YouTube pronto (" + videoId + "): connetti gli occhiali con il PIN.");
             }
         }
 
@@ -1180,6 +1386,7 @@
         }
 
         function pushSenderState(force = false) {
+            if (senderMode === "youtube") return;
             const now = Date.now();
             if (!force && now - lastStatePushAt < 850) return;
             lastStatePushAt = now;
@@ -1198,6 +1405,9 @@
             const file = e.target.files[0];
             if (!file) return;
 
+            senderMode = "webrtc";
+            pendingYouTube = null;
+            localVidEl.style.display = "block";
             stopScreenShare();
             if (currentObjectUrl) {
                 URL.revokeObjectURL(currentObjectUrl);
@@ -1384,9 +1594,14 @@
         }
 
         function streamVideoToPeer(remotePeerId) {
+            if (senderMode === "youtube" && pendingYouTube) {
+                sendDataToReceiver({ type: "youtube_load", ...pendingYouTube });
+                setStatus("sender", "ready", "YouTube avviato sui Ray-Ban Display!");
+                return;
+            }
             if (!screenShareStream && !localVidEl.src) {
-                setStatus("sender", "connecting", "Occhiali collegati! Seleziona un file video ora.");
-                sendDataToReceiver({ type: "info", message: "In attesa selezione film sullo smartphone..." });
+                setStatus("sender", "connecting", "Occhiali collegati! Seleziona un video o incolla un link YouTube.");
+                sendDataToReceiver({ type: "info", message: "In attesa di un film o video YouTube dallo smartphone..." });
                 return;
             }
             initiateCall(remotePeerId);
@@ -1395,6 +1610,11 @@
         function resendStreamToGlasses() {
             if (!activeDataConn || !activeDataConn.open) {
                 setStatus("sender", "connecting", "Nessun occhiale connesso al momento.");
+                return;
+            }
+            if (senderMode === "youtube" && pendingYouTube) {
+                sendDataToReceiver({ type: "youtube_load", ...pendingYouTube });
+                setStatus("sender", "ready", "YouTube reinviato agli occhiali!");
                 return;
             }
             initiateCall(activeDataConn.peer);
@@ -1418,6 +1638,7 @@
         }
 
         localVidEl.addEventListener("timeupdate", () => {
+            if (senderMode === "youtube") return;
             const cur = localVidEl.currentTime || 0;
             const dur = isFinite(localVidEl.duration) ? localVidEl.duration : 0;
             if (dur > 0) {
@@ -1449,6 +1670,13 @@
         });
 
         seekBar.addEventListener("input", () => {
+            if (senderMode === "youtube") {
+                if (senderYtState.duration > 0) {
+                    const target = (seekBar.value / 100) * senderYtState.duration;
+                    sendDataToReceiver({ type: "youtube_cmd", action: "seekTo", time: target });
+                }
+                return;
+            }
             if (localVidEl.duration) {
                 localVidEl.currentTime = (seekBar.value / 100) * localVidEl.duration;
                 syncSubtitleForTime(localVidEl.currentTime);
@@ -1461,6 +1689,10 @@
         }
 
         function togglePlay() {
+            if (senderMode === "youtube") {
+                sendDataToReceiver({ type: "youtube_cmd", action: "togglePlay" });
+                return;
+            }
             ensureAudioRouting();
             if (localVidEl.paused) {
                 localVidEl.play().catch(() => {});
@@ -1472,6 +1704,10 @@
         }
 
         function skipVideo(seconds) {
+            if (senderMode === "youtube") {
+                sendDataToReceiver({ type: "youtube_cmd", action: "seek", delta: seconds });
+                return;
+            }
             if (!localVidEl.duration) return;
             localVidEl.currentTime = Math.max(0, Math.min(localVidEl.duration, localVidEl.currentTime + seconds));
             syncSubtitleForTime(localVidEl.currentTime);
@@ -1604,6 +1840,9 @@
                 currentCall = call;
                 call.answer();
                 call.on("stream", (remoteStream) => {
+                    stopYouTubeOnHud();
+                    receiverMode = "webrtc";
+                    remoteVidEl.style.display = "block";
                     remoteVidEl.srcObject = remoteStream;
                     document.getElementById("hudPlayerContainer").classList.add("active");
                     applyHudVisualSettings();
@@ -1615,7 +1854,7 @@
                     setHudControlsVisible(false);
                 });
                 call.on("close", () => {
-                    if (currentCall === call) {
+                    if (currentCall === call && receiverMode === "webrtc") {
                         exitHud(false);
                         setStatus("receiver", "error", "Trasmissione interrotta dallo smartphone.");
                     }
@@ -1718,12 +1957,18 @@
         function handleReceiverMessage(msg) {
             if (!msg || typeof msg !== "object") return;
 
-            if (msg.type === "state") {
-                remoteTitle = msg.title || remoteTitle;
-                remoteCurrentTime = typeof msg.currentTime === "number" ? msg.currentTime : remoteCurrentTime;
-                remoteDuration = typeof msg.duration === "number" ? msg.duration : remoteDuration;
-                remotePaused = Boolean(msg.paused);
-                updateHudStateUi();
+            if (msg.type === "youtube_load" && msg.videoId) {
+                startYouTubeOnHud(msg.videoId, msg.startSeconds || 0, msg.title || "");
+            } else if (msg.type === "youtube_cmd" && msg.action) {
+                handleYouTubeCommand(msg.action, msg);
+            } else if (msg.type === "state") {
+                if (receiverMode !== "youtube") {
+                    remoteTitle = msg.title || remoteTitle;
+                    remoteCurrentTime = typeof msg.currentTime === "number" ? msg.currentTime : remoteCurrentTime;
+                    remoteDuration = typeof msg.duration === "number" ? msg.duration : remoteDuration;
+                    remotePaused = Boolean(msg.paused);
+                    updateHudStateUi();
+                }
             } else if (msg.type === "subtitle") {
                 const subEl = document.getElementById("hudSubtitles");
                 subEl.textContent = msg.text || "";
@@ -1735,7 +1980,218 @@
             }
         }
 
+        /* ================= YOUTUBE DIRECT HUD PLAYER (META RAY-BAN DISPLAY) ================= */
+        function loadYouTubeIframeApi() {
+            if (window.YT && window.YT.Player) {
+                return Promise.resolve(window.YT);
+            }
+            if (ytApiPromise) return ytApiPromise;
+            ytApiPromise = new Promise((resolve, reject) => {
+                const prev = window.onYouTubeIframeAPIReady;
+                window.onYouTubeIframeAPIReady = () => {
+                    if (typeof prev === "function") prev();
+                    resolve(window.YT);
+                };
+                const tag = document.createElement("script");
+                tag.src = "https://www.youtube.com/iframe_api";
+                tag.async = true;
+                tag.onerror = () => {
+                    ytApiPromise = null;
+                    reject(new Error("Impossibile caricare YouTube IFrame API"));
+                };
+                document.head.appendChild(tag);
+            });
+            return ytApiPromise;
+        }
+
+        async function startYouTubeOnHud(videoId, startSeconds = 0, title = "") {
+            receiverMode = "youtube";
+            ytCurrentVideoId = videoId;
+            remoteTitle = title || ("YouTube • " + videoId);
+            remotePaused = false;
+            remoteCurrentTime = startSeconds || 0;
+            remoteDuration = 0;
+
+            if (currentCall) {
+                try { currentCall.close(); } catch (_) {}
+                currentCall = null;
+            }
+            remoteVidEl.srcObject = null;
+            remoteVidEl.style.display = "none";
+            document.getElementById("hudSubtitles").textContent = "";
+
+            document.getElementById("ytStage").classList.add("active");
+            document.getElementById("ytClickShield").classList.add("active");
+            document.getElementById("hudPlayerContainer").classList.add("active");
+            applyHudVisualSettings();
+            showHudOsd("▶ Caricamento YouTube...");
+            setHudControlsVisible(false);
+
+            try {
+                const YT = await loadYouTubeIframeApi();
+                if (receiverMode !== "youtube") return;
+
+                if (ytPlayer && typeof ytPlayer.loadVideoById === "function") {
+                    ytPlayer.loadVideoById({ videoId, startSeconds: startSeconds || 0 });
+                    startYouTubeStatePolling();
+                    return;
+                }
+
+                const mount = document.getElementById("ytPlayerMount");
+                mount.innerHTML = "";
+                const playerVars = {
+                    autoplay: 1,
+                    controls: 0,
+                    rel: 0,
+                    playsinline: 1,
+                    modestbranding: 1,
+                    fs: 0,
+                    iv_load_policy: 3,
+                    cc_load_policy: subsEnabled ? 1 : 0,
+                    start: Math.max(0, Math.floor(startSeconds || 0))
+                };
+                if (window.location.origin && window.location.origin.startsWith("http")) {
+                    playerVars.origin = window.location.origin;
+                }
+
+                ytPlayer = new YT.Player("ytPlayerMount", {
+                    width: "100%",
+                    height: "100%",
+                    host: "https://www.youtube-nocookie.com",
+                    videoId,
+                    playerVars,
+                    events: {
+                        onReady: (ev) => {
+                            try {
+                                ev.target.setVolume(100);
+                                ev.target.playVideo();
+                            } catch (_) {}
+                            applyHudVisualSettings();
+                            startYouTubeStatePolling();
+                            showHudOsd("▶ " + remoteTitle);
+                        },
+                        onStateChange: (ev) => {
+                            const YTState = window.YT ? window.YT.PlayerState : {};
+                            if (ev.data === YTState.PLAYING) {
+                                remotePaused = false;
+                                try {
+                                    const data = ev.target.getVideoData ? ev.target.getVideoData() : null;
+                                    if (data && data.title) remoteTitle = data.title;
+                                } catch (_) {}
+                            } else if (ev.data === YTState.PAUSED || ev.data === YTState.ENDED) {
+                                remotePaused = true;
+                            }
+                            pushYouTubeStateToSender();
+                        },
+                        onError: (ev) => {
+                            const code = ev ? ev.data : -1;
+                            const msg = (code === 101 || code === 150)
+                                ? "Questo video YouTube ha l'embed esterno disabilitato dal proprietario."
+                                : "Errore player YouTube (codice " + code + ").";
+                            showHudOsd(msg, 4500);
+                            if (activeDataConn && activeDataConn.open) {
+                                try { activeDataConn.send({ type: "yt_error", code, message: msg }); } catch (_) {}
+                            }
+                        }
+                    }
+                });
+            } catch (err) {
+                showHudOsd("Impossibile caricare YouTube. Verifica la connessione.", 4000);
+            }
+        }
+
+        function startYouTubeStatePolling() {
+            clearInterval(ytPollTimer);
+            ytPollTimer = setInterval(pushYouTubeStateToSender, 900);
+            pushYouTubeStateToSender();
+        }
+
+        function pushYouTubeStateToSender() {
+            if (receiverMode !== "youtube" || !ytPlayer) return;
+            try {
+                const cur = typeof ytPlayer.getCurrentTime === "function" ? (ytPlayer.getCurrentTime() || 0) : remoteCurrentTime;
+                const dur = typeof ytPlayer.getDuration === "function" ? (ytPlayer.getDuration() || 0) : remoteDuration;
+                const data = typeof ytPlayer.getVideoData === "function" ? ytPlayer.getVideoData() : null;
+                if (data && data.title) remoteTitle = data.title;
+                remoteCurrentTime = cur;
+                remoteDuration = dur;
+                updateHudStateUi();
+
+                if (activeDataConn && activeDataConn.open) {
+                    activeDataConn.send({
+                        type: "yt_state",
+                        videoId: ytCurrentVideoId,
+                        title: remoteTitle,
+                        currentTime: cur,
+                        duration: dur,
+                        paused: remotePaused
+                    });
+                }
+            } catch (_) {}
+        }
+
+        function handleYouTubeCommand(action, extra = {}) {
+            if (receiverMode !== "youtube" || !ytPlayer) return;
+            try {
+                if (action === "togglePlay") {
+                    const state = typeof ytPlayer.getPlayerState === "function" ? ytPlayer.getPlayerState() : -1;
+                    const isPlaying = window.YT && state === window.YT.PlayerState.PLAYING;
+                    if (isPlaying) {
+                        ytPlayer.pauseVideo();
+                        remotePaused = true;
+                        showHudOsd("⏸ Pausa");
+                    } else {
+                        ytPlayer.playVideo();
+                        remotePaused = false;
+                        showHudOsd("▶ Play");
+                    }
+                } else if (action === "play") {
+                    ytPlayer.playVideo();
+                    remotePaused = false;
+                    showHudOsd("▶ Play");
+                } else if (action === "pause") {
+                    ytPlayer.pauseVideo();
+                    remotePaused = true;
+                    showHudOsd("⏸ Pausa");
+                } else if (action === "seek" && typeof extra.delta === "number") {
+                    const cur = typeof ytPlayer.getCurrentTime === "function" ? (ytPlayer.getCurrentTime() || 0) : 0;
+                    const dur = typeof ytPlayer.getDuration === "function" ? (ytPlayer.getDuration() || 0) : 0;
+                    const next = Math.max(0, dur > 0 ? Math.min(dur, cur + extra.delta) : (cur + extra.delta));
+                    ytPlayer.seekTo(next, true);
+                    remoteCurrentTime = next;
+                    showHudOsd((extra.delta > 0 ? "+" : "") + extra.delta + "s");
+                } else if (action === "seekTo" && typeof extra.time === "number") {
+                    ytPlayer.seekTo(Math.max(0, extra.time), true);
+                    remoteCurrentTime = extra.time;
+                    showHudOsd("Seek " + formatTime(extra.time));
+                } else if (action === "stop") {
+                    exitHud(true);
+                    return;
+                }
+                pushYouTubeStateToSender();
+            } catch (_) {}
+        }
+
+        function stopYouTubeOnHud() {
+            clearInterval(ytPollTimer);
+            ytPollTimer = null;
+            if (ytPlayer) {
+                try { ytPlayer.stopVideo(); } catch (_) {}
+                try { ytPlayer.destroy(); } catch (_) {}
+                ytPlayer = null;
+            }
+            const mount = document.getElementById("ytPlayerMount");
+            if (mount) mount.innerHTML = "";
+            document.getElementById("ytStage").classList.remove("active");
+            document.getElementById("ytClickShield").classList.remove("active");
+            ytCurrentVideoId = "";
+        }
+
         function sendRemoteCmd(action, extra = {}) {
+            if (receiverMode === "youtube" && isHudActive()) {
+                handleYouTubeCommand(action, extra);
+                return;
+            }
             if (activeDataConn && activeDataConn.open) {
                 try {
                     activeDataConn.send({ type: "cmd", action, ...extra });
@@ -1771,6 +2227,12 @@
             remoteVidEl.style.transform = z.scale === 1.0 ? "none" : ("scale(" + z.scale + ")");
             remoteVidEl.style.filter = b === 1.0 ? "none" : ("brightness(" + b + ")");
 
+            const ytStage = document.getElementById("ytStage");
+            if (ytStage) {
+                ytStage.style.transform = z.ytScale === 1.0 ? "none" : ("scale(" + z.ytScale + ")");
+                ytStage.style.filter = b === 1.0 ? "none" : ("brightness(" + b + ")");
+            }
+
             document.getElementById("hudBtnZoom").innerHTML = "&#128269; " + z.label;
             document.getElementById("hudBtnBright").innerHTML = "&#9728; " + Math.round(b * 100) + "%";
 
@@ -1779,11 +2241,29 @@
             document.getElementById("hudBtnSubs").textContent = subsEnabled ? "CC ON" : "CC OFF";
             document.getElementById("hudBtnSubs").classList.toggle("accent", subsEnabled);
 
+            const isMuted = receiverMode === "youtube" && ytPlayer && typeof ytPlayer.isMuted === "function"
+                ? ytPlayer.isMuted()
+                : remoteVidEl.muted;
             const audioBtn = document.getElementById("hudBtnAudio");
-            audioBtn.innerHTML = remoteVidEl.muted ? "&#128263; Muto" : "&#128266; Audio";
+            audioBtn.innerHTML = isMuted ? "&#128263; Muto" : "&#128266; Audio";
         }
 
         function toggleRemoteAudio() {
+            if (receiverMode === "youtube" && ytPlayer) {
+                try {
+                    if (ytPlayer.isMuted()) {
+                        ytPlayer.unMute();
+                        ytPlayer.setVolume(100);
+                        showHudOsd("🔊 Audio attivo");
+                    } else {
+                        ytPlayer.mute();
+                        showHudOsd("🔇 Audio muto");
+                    }
+                } catch (_) {}
+                applyHudVisualSettings();
+                resetHudControlsTimer();
+                return;
+            }
             remoteVidEl.muted = !remoteVidEl.muted;
             remoteVidEl.volume = 1.0;
             remoteVidEl.play().catch(() => {});
@@ -1827,6 +2307,12 @@
         function toggleSubtitlesDisplay(forceState = null) {
             subsEnabled = typeof forceState === "boolean" ? forceState : !subsEnabled;
             localStorage.setItem(STORAGE_KEYS.subsEnabled, String(subsEnabled));
+            if (receiverMode === "youtube" && ytPlayer) {
+                try {
+                    if (subsEnabled) ytPlayer.loadModule("captions");
+                    else ytPlayer.unloadModule("captions");
+                } catch (_) {}
+            }
             applyHudVisualSettings();
             showHudOsd(subsEnabled ? "Sottotitoli ON" : "Sottotitoli OFF");
             resetHudControlsTimer();
@@ -1880,6 +2366,9 @@
             clearTimeout(controlsTimeout);
             clearTimeout(osdTimeout);
             controlsVisible = false;
+            stopYouTubeOnHud();
+            receiverMode = "webrtc";
+            remoteVidEl.style.display = "block";
             document.getElementById("hudControls").classList.add("hidden");
             document.getElementById("hudOsd").classList.add("hidden");
             document.getElementById("hudSubtitles").textContent = "";
@@ -2070,6 +2559,24 @@
                         return { ok: true, message: "Impostazioni display HUD aggiornate." };
                     }
                 });
+
+                document.modelContext.registerTool({
+                    name: "play_youtube",
+                    description: "Avvia direttamente un video YouTube sugli occhiali HUD a partire da un URL o ID YouTube.",
+                    inputSchema: {
+                        type: "object",
+                        properties: {
+                            url: { type: "string", description: "Link o ID video YouTube" }
+                        },
+                        required: ["url"]
+                    },
+                    execute: async ({ url }) => {
+                        const info = extractYouTubeInfo(url);
+                        if (!info) return { ok: false, message: "Non ho riconosciuto un link YouTube valido." };
+                        startYouTubeOnHud(info.videoId, info.startSeconds, "");
+                        return { ok: true, message: "Avvio del video YouTube sugli occhiali." };
+                    }
+                });
             } catch (_) {
                 // WebMCP is optional; ignore if unsupported or rejected
             }
@@ -2103,9 +2610,16 @@
             const params = new URLSearchParams(window.location.search);
             const mode = params.get("mode");
             const pinParam = params.get("pin");
+            const ytParam = params.get("yt");
             const savedRole = localStorage.getItem(STORAGE_KEYS.role);
 
-            if (mode === "receiver" || mode === "glasses" || pinParam) {
+            if (ytParam) {
+                const info = extractYouTubeInfo(ytParam);
+                startReceiver(pinParam);
+                if (info) {
+                    startYouTubeOnHud(info.videoId, info.startSeconds, "");
+                }
+            } else if (mode === "receiver" || mode === "glasses" || pinParam) {
                 startReceiver(pinParam);
             } else if (mode === "sender") {
                 startSender();

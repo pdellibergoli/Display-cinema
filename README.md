@@ -36,6 +36,8 @@ Quando la Web App è aperta sugli occhiali puoi usare Meta AI per:
 ## 2. App Android Sender (`android-sender/`)
 
 ### Funzionalità principali
+- **YouTube diretto sugli occhiali (1 tocco)**: dall'app ufficiale YouTube sullo smartphone tocca **Condividi → HUD Cinema Sender** (oppure incolla un link `youtube.com`, `youtu.be`, `Shorts` o `Live`). Il video parte direttamente sul HUD `600×600` senza consumare batteria per ricodifica sul telefono, con telecomando completo (Play/Pausa, `-15s`/`+15s`, Seek, Zoom, Luminosità, CC) sia dal telefono/lockscreen sia dal Neural Band.
+- **Aggiornamento automatico da GitHub**: all'avvio (o con il tasto **Aggiorna**) l'app controlla `version.json` sulla GitHub Release `latest`, scarica il nuovo APK e avvia l'aggiornamento in-place (mantenendo firma coerente e PIN salvato).
 - **Streaming a schermo spento**: `ForegroundService` (`mediaPlayback`) + `PARTIAL_WAKE_LOCK` + `WifiLock` per mettere il telefono in tasca durante il film.
 - **Controlli in notifica / lockscreen**: `-15s`, `Play/Pausa`, `+15s` e `Stop` direttamente dalla schermata di blocco.
 - **Zero copia dei file video**: micro-server HTTP Range (`127.0.0.1`) integrato che legge direttamente dallo storage Android (`MP4`, `MKV`, `WebM`, `MOV`) con seek istantaneo.
@@ -45,7 +47,7 @@ Quando la Web App è aperta sugli occhiali puoi usare Meta AI per:
 - **Schermo Nero OLED**: opzione extra per tenere il display praticamente spento su smartphone OLED.
 
 ### Scaricare o compilare l'APK
-- **Download diretto da GitHub Releases (Consigliato)**: apri dallo smartphone [Releases → Latest](https://github.com/pdellibergoli/Display-cinema/releases/latest) e tocca `HUD-Cinema-Sender.apk` per scaricarlo e installarlo direttamente.
+- **Download diretto da GitHub Releases (Consigliato)**: apri dallo smartphone [Releases → Latest](https://github.com/pdellibergoli/Display-cinema/releases/latest) e tocca `HUD-Cinema-Sender.apk` per scaricarlo e installarlo direttamente. Gli aggiornamenti successivi verranno proposti automaticamente dentro l'app.
 - **Da GitHub Actions**: in alternativa puoi scaricare l'artifact `HUD-Cinema-Sender-APK` dalla scheda **Actions → Build & Publish Android Sender APK**.
 - **Compilazione locale**:
   ```bash
@@ -58,5 +60,5 @@ Quando la Web App è aperta sugli occhiali puoi usare Meta AI per:
 
 ## Protocollo condiviso (Web App ↔ APK Android)
 Entrambi i client usano PeerJS (`hud-meta-cinema-<PIN_4_CIFRE>`) con DataChannel JSON (`serialization: "json"`):
-- **Occhiali → Smartphone**: `{ type: "cmd", action: "togglePlay" | "play" | "pause" | "seek" | "seekTo" | "requestState" | "requestStream", delta?, time? }`
-- **Smartphone → Occhiali**: `{ type: "state", title, currentTime, duration, paused, source }`, `{ type: "subtitle", text }`, `{ type: "info", message }`
+- **Occhiali → Smartphone**: `{ type: "cmd", action: "togglePlay" | "play" | "pause" | "seek" | "seekTo" | "requestState" | "requestStream", delta?, time? }`, `{ type: "yt_state", videoId, title, currentTime, duration, paused }`, `{ type: "yt_error", code, message }`
+- **Smartphone → Occhiali**: `{ type: "state", title, currentTime, duration, paused, source }`, `{ type: "subtitle", text }`, `{ type: "info", message }`, `{ type: "youtube_load", videoId, startSeconds?, title? }`, `{ type: "youtube_cmd", action, delta?, time? }`

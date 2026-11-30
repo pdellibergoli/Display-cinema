@@ -34,38 +34,61 @@ jobs:
         working-directory: android-sender
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          ./gradlew assembleDebug \
+            -PappVersionCode="${{ github.run_number }}" \
+            -PappCommit="${SHORT_SHA}" \
+            --no-daemon
 
-      - name: Prepare APK asset
-        run: cp android-sender/app/build/outputs/apk/debug/app-debug.apk HUD-Cinema-Sender.apk
+      - name: Prepare APK and version.json metadata
+        run: |
+          cp android-sender/app/build/outputs/apk/debug/app-debug.apk HUD-Cinema-Sender.apk
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          VERSION_NAME=$(grep -oE 'versionName\s*=\s*"[^"]+"' android-sender/app/build.gradle.kts | head -n1 | cut -d'"' -f2)
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+
+          jq -n \
+            --argjson versionCode "${{ github.run_number }}" \
+            --arg versionName "${VERSION_NAME:-1.1.0}" \
+            --arg commit "${SHORT_SHA}" \
+            --arg apkUrl "https://github.com/${{ github.repository }}/releases/download/latest/HUD-Cinema-Sender.apk" \
+            --arg notes "${COMMIT_MSG}" \
+            '{versionCode: $versionCode, versionName: $versionName, commit: $commit, apkUrl: $apkUrl, notes: $notes}' \
+            > version.json
+
+          cat version.json
 
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: HUD-Cinema-Sender-APK
-          path: HUD-Cinema-Sender.apk
+          path: |
+            HUD-Cinema-Sender.apk
+            version.json
           retention-days: 90
 
-      - name: Publish APK to GitHub Release
+      - name: Publish APK and version.json to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="latest"
-          TITLE="HUD Cinema Sender (Latest APK)"
           SHORT_SHA="${GITHUB_SHA:0:7}"
+          VERSION_NAME=$(jq -r '.versionName' version.json)
+          TITLE="HUD Cinema Sender v${VERSION_NAME} (build #${{ github.run_number }})"
 
           cat <<EOF > release_notes.md
-          APK Android Sender per trasmettere film locali e sottotitoli (\`.srt\` / \`.vtt\`) dallo smartphone ai **Meta Ray-Ban Display** anche a schermo spento.
+          APK Android Sender per trasmettere film locali, sottotitoli (\`.srt\` / \`.vtt\`) e video **YouTube** dallo smartphone ai **Meta Ray-Ban Display** anche a schermo spento.
 
+          - **Versione**: \`v${VERSION_NAME}\` (build \`#${{ github.run_number }}\`)
           - **Commit**: \`${SHORT_SHA}\`
-          - **Come installare**: scarica \`HUD-Cinema-Sender.apk\` dallo smartphone Android e aprilo per installare.
+          - **Aggiornamento automatico**: l'app rileva automaticamente questa release tramite \`version.json\` e si aggiorna in-app.
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" HUD-Cinema-Sender.apk --clobber
+            gh release upload "$TAG" HUD-Cinema-Sender.apk version.json --clobber
             gh release edit "$TAG" --title "$TITLE" --notes-file release_notes.md
           else
-            gh release create "$TAG" HUD-Cinema-Sender.apk \
+            gh release create "$TAG" HUD-Cinema-Sender.apk version.json \
               --title "$TITLE" \
               --notes-file release_notes.md \
               --target "${GITHUB_SHA}"

@@ -25,23 +25,66 @@
         }
         #placeholder {
             position: absolute;
-            color: #555555;
+            color: #666666;
             font-family: sans-serif;
             font-size: 13px;
             text-align: center;
             padding: 12px;
         }
+        #ytBanner {
+            display: none;
+            position: absolute;
+            inset: 0;
+            background: #050505;
+            color: #ffffff;
+            font-family: sans-serif;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            padding: 16px;
+            gap: 6px;
+        }
+        #ytBanner.active {
+            display: flex;
+        }
+        #ytBanner .yt-tag {
+            background: #ff1744;
+            color: #ffffff;
+            font-weight: 700;
+            font-size: 11px;
+            letter-spacing: 1px;
+            padding: 4px 10px;
+            border-radius: 20px;
+        }
+        #ytBanner .yt-title {
+            font-size: 14px;
+            font-weight: 700;
+            max-width: 92%;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        #ytBanner .yt-sub {
+            font-size: 12px;
+            color: #9e9e9e;
+        }
     </style>
 </head>
 <body>
     <div id="placeholder">Anteprima video pronta</div>
+    <div id="ytBanner">
+        <div class="yt-tag">YOUTUBE DIRETTO</div>
+        <div id="ytBannerTitle" class="yt-title">In riproduzione sugli occhiali</div>
+        <div class="yt-sub">Telecomando attivo • Zero consumo codifica sul telefono</div>
+    </div>
     <video id="video" playsinline preload="metadata"></video>
 
     <script>
         /* =========================================================================
            HUD CINEMA ANDROID SENDER ENGINE
            Speaks the exact same PeerJS + JSON DataChannel protocol as index.html
-           on Meta Ray-Ban Display!
+           on Meta Ray-Ban Display (both local WebRTC movies & direct YouTube mode).
            ========================================================================= */
         const PREFIX = "hud-meta-cinema-";
         const PEER_CONFIG = {
@@ -57,12 +100,18 @@
 
         const videoEl = document.getElementById("video");
         const placeholderEl = document.getElementById("placeholder");
+        const ytBannerEl = document.getElementById("ytBanner");
+        const ytBannerTitleEl = document.getElementById("ytBannerTitle");
 
         let peer = null;
         let activeDataConn = null;
         let currentCall = null;
         let currentPin = "";
         let currentTitle = "";
+        let senderMode = "webrtc"; // "webrtc" | "youtube"
+        let pendingYouTube = null; // { videoId, startSeconds, title }
+        let ytState = { title: "", currentTime: 0, duration: 0, paused: false };
+
         let localAudioMuted = true;
         let qualityMode = "600p";
         let audioCtx = null;
@@ -85,13 +134,23 @@
         }
 
         function notifyNativePlayback() {
-            if (window.CinemaBridge) {
+            if (!window.CinemaBridge) return;
+            const connected = Boolean(activeDataConn && activeDataConn.open);
+            if (senderMode === "youtube") {
+                window.CinemaBridge.onPlaybackState(
+                    ytState.title || currentTitle || "YouTube",
+                    ytState.currentTime || 0,
+                    ytState.duration || 0,
+                    Boolean(ytState.paused),
+                    connected
+                );
+            } else {
                 window.CinemaBridge.onPlaybackState(
                     currentTitle || "",
                     videoEl.currentTime || 0,
                     isFinite(videoEl.duration) ? videoEl.duration : 0,
                     videoEl.paused,
-                    Boolean(activeDataConn && activeDataConn.open)
+                    connected
                 );
             }
         }
@@ -115,15 +174,18 @@
                     try { activeDataConn.close(); } catch (_) {}
                 }
                 activeDataConn = conn;
-                notifyNativeStatus("ready", "Ray-Ban Display connessi! Avvio stream...");
+                notifyNativeStatus("ready", "Ray-Ban Display connessi! Avvio riproduzione...");
 
                 conn.on("open", () => {
-                    pushState(true);
                     notifyNativePlayback();
-                    if (videoEl.src) {
+                    if (senderMode === "youtube" && pendingYouTube) {
+                        sendData({ type: "youtube_load", ...pendingYouTube });
+                        notifyNativeStatus("ready", "YouTube avviato sui Ray-Ban Display!");
+                    } else if (videoEl.src) {
+                        pushState(true);
                         initiateCall(conn.peer);
                     } else {
-                        sendData({ type: "info", message: "Occhiali collegati: seleziona un film sull'app Android!" });
+                        sendData({ type: "info", message: "Occhiali collegati: scegli un film o un link YouTube!" });
                     }
                 });
 
@@ -146,6 +208,34 @@
                 }
                 notifyNativeStatus("error", "Errore P2P: " + err.type);
             });
+        }
+
+        function sendYouTube(videoId, startSeconds, title) {
+            senderMode = "youtube";
+            pendingYouTube = {
+                videoId: String(videoId || ""),
+                startSeconds: Number(startSeconds) || 0,
+                title: String(title || "")
+            };
+            currentTitle = title || ("YouTube • " + videoId);
+            ytState = { title: currentTitle, currentTime: pendingYouTube.startSeconds, duration: 0, paused: false };
+
+            videoEl.pause();
+            if (currentCall) {
+                try { currentCall.close(); } catch (_) {}
+                currentCall = null;
+            }
+            placeholderEl.style.display = "none";
+            ytBannerTitleEl.textContent = currentTitle;
+            ytBannerEl.classList.add("active");
+
+            if (activeDataConn && activeDataConn.open) {
+                sendData({ type: "youtube_load", ...pendingYouTube });
+                notifyNativeStatus("ready", "YouTube inviato agli occhiali (" + videoId + ")!");
+            } else {
+                notifyNativeStatus("connecting", "YouTube pronto (" + videoId + "): connetti gli occhiali con PIN " + currentPin);
+            }
+            notifyNativePlayback();
         }
 
         function ensureAudioRouting() {
@@ -210,6 +300,9 @@
         }
 
         function loadVideo(url, title) {
+            senderMode = "webrtc";
+            pendingYouTube = null;
+            ytBannerEl.classList.remove("active");
             currentTitle = title || "Film";
             placeholderEl.style.display = "none";
             videoEl.src = url;
@@ -274,12 +367,22 @@
         }
 
         function resendStream() {
-            if (activeDataConn && activeDataConn.open && videoEl.src) {
+            if (!activeDataConn || !activeDataConn.open) return;
+            if (senderMode === "youtube" && pendingYouTube) {
+                sendData({ type: "youtube_load", ...pendingYouTube });
+                notifyNativeStatus("ready", "YouTube reinviato agli occhiali!");
+                return;
+            }
+            if (videoEl.src) {
                 initiateCall(activeDataConn.peer);
             }
         }
 
         function togglePlay() {
+            if (senderMode === "youtube") {
+                sendData({ type: "youtube_cmd", action: "togglePlay" });
+                return;
+            }
             ensureAudioRouting();
             if (!videoEl.src) return;
             if (videoEl.paused) {
@@ -292,6 +395,10 @@
         }
 
         function playVideo() {
+            if (senderMode === "youtube") {
+                sendData({ type: "youtube_cmd", action: "play" });
+                return;
+            }
             ensureAudioRouting();
             if (!videoEl.src) return;
             videoEl.play().catch(() => {});
@@ -300,6 +407,10 @@
         }
 
         function pauseVideo() {
+            if (senderMode === "youtube") {
+                sendData({ type: "youtube_cmd", action: "pause" });
+                return;
+            }
             if (!videoEl.src) return;
             videoEl.pause();
             pushState(true);
@@ -307,6 +418,10 @@
         }
 
         function seekDelta(seconds) {
+            if (senderMode === "youtube") {
+                sendData({ type: "youtube_cmd", action: "seek", delta: seconds });
+                return;
+            }
             if (!isFinite(videoEl.duration)) return;
             videoEl.currentTime = Math.max(0, Math.min(videoEl.duration, (videoEl.currentTime || 0) + seconds));
             syncSubtitle(videoEl.currentTime);
@@ -315,6 +430,12 @@
         }
 
         function seekToFraction(fraction) {
+            if (senderMode === "youtube") {
+                if (ytState.duration > 0) {
+                    sendData({ type: "youtube_cmd", action: "seekTo", time: fraction * ytState.duration });
+                }
+                return;
+            }
             if (!isFinite(videoEl.duration)) return;
             videoEl.currentTime = Math.max(0, Math.min(videoEl.duration, fraction * videoEl.duration));
             syncSubtitle(videoEl.currentTime);
@@ -323,7 +444,23 @@
         }
 
         function handleRemoteCommand(msg) {
-            if (!msg || msg.type !== "cmd") return;
+            if (!msg || typeof msg !== "object") return;
+            if (msg.type === "yt_state") {
+                ytState = {
+                    title: msg.title || ytState.title || currentTitle || "YouTube",
+                    currentTime: typeof msg.currentTime === "number" ? msg.currentTime : ytState.currentTime,
+                    duration: typeof msg.duration === "number" ? msg.duration : ytState.duration,
+                    paused: Boolean(msg.paused)
+                };
+                if (ytState.title) ytBannerTitleEl.textContent = ytState.title;
+                notifyNativePlayback();
+                return;
+            }
+            if (msg.type === "yt_error") {
+                notifyNativeStatus("error", msg.message || "Errore riproduzione YouTube sugli occhiali.");
+                return;
+            }
+            if (msg.type !== "cmd") return;
             switch (msg.action) {
                 case "togglePlay": togglePlay(); break;
                 case "play": playVideo(); break;
@@ -338,7 +475,13 @@
                         notifyNativePlayback();
                     }
                     break;
-                case "requestState": pushState(true); break;
+                case "requestState":
+                    if (senderMode === "youtube" && pendingYouTube) {
+                        sendData({ type: "youtube_load", ...pendingYouTube });
+                    } else {
+                        pushState(true);
+                    }
+                    break;
                 case "requestStream": resendStream(); break;
             }
         }
@@ -350,6 +493,7 @@
         }
 
         function pushState(force) {
+            if (senderMode === "youtube") return;
             const now = Date.now();
             if (!force && now - lastStatePushAt < 850) return;
             lastStatePushAt = now;
@@ -405,6 +549,7 @@
         }
 
         videoEl.addEventListener("timeupdate", () => {
+            if (senderMode === "youtube") return;
             syncSubtitle(videoEl.currentTime || 0);
             pushState(false);
             notifyNativePlayback();
@@ -417,6 +562,7 @@
             initPeer,
             loadVideo,
             loadSubtitleUrl,
+            sendYouTube,
             togglePlay,
             playVideo,
             pauseVideo,
