@@ -84,16 +84,16 @@
         <div id="ytBannerTitle" class="yt-title">In riproduzione sugli occhiali</div>
         <div class="yt-sub">Telecomando attivo • Zero consumo codifica sul telefono</div>
     </div>
-    <canvas id="screenCanvas" width="600" height="338"></canvas>
+    <!-- Fixed 600x600 canvas matching Meta Ray-Ban Display 1:1 — NEVER resized mid-stream! -->
+    <canvas id="screenCanvas" width="600" height="600"></canvas>
     <video id="video" playsinline preload="metadata"></video>
 
     <script>
         /* =========================================================================
-           HUD CINEMA ANDROID SENDER ENGINE
-           Supports 3 streaming modes to Meta Ray-Ban Display (index.html):
-           1. "webrtc"  : Local MP4/MKV/WebM file + SRT/VTT subtitles (screen-off)
-           2. "screen"  : Native Android MediaProjection (600px canvas) + internal audio PCM -> WebRTC
-           3. "youtube" : Direct YouTube IFrame remote control
+           HUD CINEMA ANDROID SENDER ENGINE (v1.2.1 — High-Stability Background Edition)
+           - Fixed 600x600 CPU-backed 2D canvas + captureStream(0) + explicit requestFrame()
+             so WebRTC keeps streaming smoothly even after switching to YouTube!
+           - Auto-reconnect on PeerJS signaling drop, loopback WS drop, or ICE failure.
            ========================================================================= */
         const PREFIX = "hud-meta-cinema-";
         const PEER_CONFIG = {
@@ -109,7 +109,8 @@
 
         const videoEl = document.getElementById("video");
         const screenCanvas = document.getElementById("screenCanvas");
-        const screenCtx = screenCanvas.getContext("2d", { alpha: false });
+        // willReadFrequently forces software/CPU backing store so backgrounded WebView never stalls GPU surface
+        const screenCtx = screenCanvas.getContext("2d", { alpha: false, willReadFrequently: true });
         const placeholderEl = document.getElementById("placeholder");
         const ytBannerEl = document.getElementById("ytBanner");
         const ytBannerTitleEl = document.getElementById("ytBannerTitle");
@@ -134,13 +135,18 @@
         let lastStatePushAt = 0;
 
         // Screen mirroring (MediaProjection + AudioPlaybackCapture via loopback WebSockets)
+        let screenServerPort = 0;
         let screenWs = null;
         let audioWs = null;
         let screenAudioCtx = null;
         let screenAudioDest = null;
         let nextAudioTime = 0;
         let screenStream = null;
+        let screenVideoTrack = null;
         let decodingFrame = false;
+        let lastFrameDrawnAt = 0;
+        let screenKeepAliveTimer = null;
+        let iceRestartCooldownUntil = 0;
 
         function notifyNativeStatus(state, message) {
             if (window.CinemaBridge) {
@@ -198,6 +204,17 @@
                 notifyNativeStatus("ready", "Pronto! Inserisci PIN " + currentPin + " sui Ray-Ban Display.");
             });
 
+            peer.on("disconnected", () => {
+                // Keep PeerJS signaling alive automatically when switching apps
+                if (peer && !peer.destroyed) {
+                    setTimeout(() => {
+                        if (peer && !peer.destroyed && peer.disconnected) {
+                            try { peer.reconnect(); } catch (_) {}
+                        }
+                    }, 1500);
+                }
+            });
+
             peer.on("connection", (conn) => {
                 if (activeDataConn && activeDataConn !== conn) {
                     try { activeDataConn.close(); } catch (_) {}
@@ -241,10 +258,86 @@
             });
         }
 
-        /* ================= NATIVE ANDROID SCREEN MIRRORING (MediaProjection + Audio) ================= */
+        /* ================= NATIVE ANDROID SCREEN MIRRORING (High-Stability 600x600) ================= */
+        function paintBitmapCentered(bmp) {
+            const cw = screenCanvas.width;  // Always 600
+            const ch = screenCanvas.height; // Always 600
+            const scale = Math.min(cw / bmp.width, ch / bmp.height);
+            const dw = Math.round(bmp.width * scale);
+            const dh = Math.round(bmp.height * scale);
+            const dx = Math.floor((cw - dw) / 2);
+            const dy = Math.floor((ch - dh) / 2);
+
+            screenCtx.fillStyle = "#000000";
+            screenCtx.fillRect(0, 0, cw, ch);
+            screenCtx.drawImage(bmp, dx, dy, dw, dh);
+            lastFrameDrawnAt = Date.now();
+
+            // Explicitly push frame into WebRTC encoder (works even when Activity vsync is paused!)
+            if (screenVideoTrack && typeof screenVideoTrack.requestFrame === "function") {
+                try { screenVideoTrack.requestFrame(); } catch (_) {}
+            }
+        }
+
+        function connectScreenWebSockets() {
+            if (senderMode !== "screen" || !screenServerPort) return;
+
+            if (!screenWs || screenWs.readyState === WebSocket.CLOSED || screenWs.readyState === WebSocket.CLOSING) {
+                screenWs = new WebSocket("ws://127.0.0.1:" + screenServerPort + "/screen");
+                screenWs.binaryType = "blob";
+                screenWs.onmessage = (ev) => {
+                    if (decodingFrame || senderMode !== "screen") return;
+                    decodingFrame = true;
+                    createImageBitmap(ev.data).then((bmp) => {
+                        if (senderMode === "screen") {
+                            paintBitmapCentered(bmp);
+                        }
+                        bmp.close();
+                        decodingFrame = false;
+                    }).catch(() => {
+                        decodingFrame = false;
+                    });
+                };
+            }
+
+            if (!audioWs || audioWs.readyState === WebSocket.CLOSED || audioWs.readyState === WebSocket.CLOSING) {
+                audioWs = new WebSocket("ws://127.0.0.1:" + screenServerPort + "/audio");
+                audioWs.binaryType = "arraybuffer";
+                audioWs.onmessage = (ev) => {
+                    if (senderMode !== "screen" || !screenAudioCtx || !screenAudioDest) return;
+                    try {
+                        if (screenAudioCtx.state === "suspended") {
+                            screenAudioCtx.resume().catch(() => {});
+                        }
+                        if (screenAudioCtx.state !== "running") return;
+
+                        const int16 = new Int16Array(ev.data);
+                        if (int16.length === 0) return;
+
+                        const buffer = screenAudioCtx.createBuffer(1, int16.length, 48000);
+                        const ch = buffer.getChannelData(0);
+                        for (let i = 0; i < int16.length; i++) {
+                            ch[i] = int16[i] / 32768.0;
+                        }
+                        const src = screenAudioCtx.createBufferSource();
+                        src.buffer = buffer;
+                        src.connect(screenAudioDest);
+
+                        const now = screenAudioCtx.currentTime;
+                        if (nextAudioTime < now + 0.02 || nextAudioTime > now + 0.30) {
+                            nextAudioTime = now + 0.06;
+                        }
+                        src.start(nextAudioTime);
+                        nextAudioTime += buffer.duration;
+                    } catch (_) {}
+                };
+            }
+        }
+
         function startScreenMirroring(serverPort) {
             stopScreenMirroringInternal();
             senderMode = "screen";
+            screenServerPort = serverPort;
             pendingYouTube = null;
             currentTitle = "Schermo Smartphone";
 
@@ -254,7 +347,7 @@
             placeholderEl.style.display = "none";
             screenCanvas.classList.add("active");
 
-            // Paint initial frame so captureStream() emits a live video track immediately
+            // Paint initial frame on fixed 600x600 canvas
             screenCtx.fillStyle = "#000000";
             screenCtx.fillRect(0, 0, screenCanvas.width, screenCanvas.height);
 
@@ -269,64 +362,39 @@
                     if (screenAudioCtx.state === "suspended") {
                         screenAudioCtx.resume().catch(() => {});
                     }
-                    nextAudioTime = screenAudioCtx.currentTime + 0.05;
+                    nextAudioTime = screenAudioCtx.currentTime + 0.06;
                 }
             } catch (_) {}
 
-            // Connect loopback WebSocket for live JPEG frames
-            screenWs = new WebSocket("ws://127.0.0.1:" + serverPort + "/screen");
-            screenWs.binaryType = "blob";
-            screenWs.onmessage = (ev) => {
-                if (decodingFrame || senderMode !== "screen") return;
-                decodingFrame = true;
-                createImageBitmap(ev.data).then((bmp) => {
-                    if (screenCanvas.width !== bmp.width || screenCanvas.height !== bmp.height) {
-                        screenCanvas.width = bmp.width;
-                        screenCanvas.height = bmp.height;
-                    }
-                    screenCtx.drawImage(bmp, 0, 0, bmp.width, bmp.height);
-                    bmp.close();
-                    decodingFrame = false;
-                }).catch(() => {
-                    decodingFrame = false;
-                });
-            };
+            // captureStream(0) + manual requestFrame() avoids Activity vsync pauses when switching to YouTube!
+            const canvasStream = screenCanvas.captureStream(0);
+            screenVideoTrack = canvasStream.getVideoTracks()[0] || null;
+            if (screenVideoTrack && typeof screenVideoTrack.requestFrame === "function") {
+                try { screenVideoTrack.requestFrame(); } catch (_) {}
+            }
 
-            // Connect loopback WebSocket for internal Android 48kHz 16-bit mono PCM audio
-            audioWs = new WebSocket("ws://127.0.0.1:" + serverPort + "/audio");
-            audioWs.binaryType = "arraybuffer";
-            audioWs.onmessage = (ev) => {
-                if (senderMode !== "screen" || !screenAudioCtx || !screenAudioDest) return;
-                try {
-                    if (screenAudioCtx.state === "suspended") {
-                        screenAudioCtx.resume().catch(() => {});
-                    }
-                    const int16 = new Int16Array(ev.data);
-                    if (int16.length === 0) return;
-                    const buffer = screenAudioCtx.createBuffer(1, int16.length, 48000);
-                    const ch = buffer.getChannelData(0);
-                    for (let i = 0; i < int16.length; i++) {
-                        ch[i] = int16[i] / 32768.0;
-                    }
-                    const src = screenAudioCtx.createBufferSource();
-                    src.buffer = buffer;
-                    src.connect(screenAudioDest);
-
-                    const now = screenAudioCtx.currentTime;
-                    if (nextAudioTime < now + 0.015 || nextAudioTime > now + 0.22) {
-                        nextAudioTime = now + 0.045;
-                    }
-                    src.start(nextAudioTime);
-                    nextAudioTime += buffer.duration;
-                } catch (_) {}
-            };
-
-            const canvasStream = screenCanvas.captureStream(25);
-            const tracks = [...canvasStream.getVideoTracks()];
+            const tracks = [];
+            if (screenVideoTrack) tracks.push(screenVideoTrack);
             if (screenAudioDest) {
                 tracks.push(...screenAudioDest.stream.getAudioTracks());
             }
             screenStream = new MediaStream(tracks);
+
+            connectScreenWebSockets();
+
+            // Keepalive timer: keeps static screens flowing to WebRTC & self-heals WS/PeerJS
+            clearInterval(screenKeepAliveTimer);
+            screenKeepAliveTimer = setInterval(() => {
+                if (senderMode !== "screen") return;
+                connectScreenWebSockets();
+                if (peer && !peer.destroyed && peer.disconnected) {
+                    try { peer.reconnect(); } catch (_) {}
+                }
+                // If screen is static (no new frame in 450ms), emit keepalive frame so glasses don't stall
+                if (Date.now() - lastFrameDrawnAt > 450 && screenVideoTrack && typeof screenVideoTrack.requestFrame === "function") {
+                    try { screenVideoTrack.requestFrame(); } catch (_) {}
+                }
+            }, 500);
 
             if (activeDataConn && activeDataConn.open) {
                 callPeerWithStream(activeDataConn.peer, screenStream, "Trasmissione schermo attiva verso Ray-Ban Display!");
@@ -348,12 +416,15 @@
         }
 
         function stopScreenMirroringInternal() {
+            clearInterval(screenKeepAliveTimer);
+            screenKeepAliveTimer = null;
             if (screenWs) { try { screenWs.close(); } catch (_) {} screenWs = null; }
             if (audioWs) { try { audioWs.close(); } catch (_) {} audioWs = null; }
             if (screenStream) {
                 try { screenStream.getTracks().forEach(t => t.stop()); } catch (_) {}
                 screenStream = null;
             }
+            screenVideoTrack = null;
             screenCanvas.classList.remove("active");
             decodingFrame = false;
         }
@@ -432,7 +503,7 @@
 
         function applyBitrate() {
             if (!currentCall || !currentCall.peerConnection) return;
-            const maxBitrate = qualityMode === "600p" ? 1500000 : 4000000;
+            const maxBitrate = qualityMode === "600p" ? 1200000 : 3200000;
             currentCall.peerConnection.getSenders().forEach(sender => {
                 if (sender.track && sender.track.kind === "video") {
                     const params = sender.getParameters();
@@ -440,6 +511,7 @@
                         params.encodings = [{}];
                     }
                     params.encodings[0].maxBitrate = maxBitrate;
+                    params.encodings[0].maxFramerate = senderMode === "screen" ? 18 : 30;
                     if (senderMode === "webrtc" && qualityMode === "600p") {
                         params.encodings[0].scaleResolutionDownBy =
                             videoEl.videoWidth > 720 ? Math.max(1, videoEl.videoWidth / 600) : 1;
@@ -496,9 +568,34 @@
             if (currentCall) {
                 try { currentCall.close(); } catch (_) {}
             }
-            currentCall = peer.call(remotePeerId, outStream);
-            if (currentCall) {
+            const call = peer.call(remotePeerId, outStream);
+            currentCall = call;
+            if (call) {
                 setTimeout(applyBitrate, 1200);
+                // Monitor WebRTC ICE health and auto-recover if it drops
+                const attachIceMonitor = () => {
+                    const pc = call.peerConnection;
+                    if (!pc) return;
+                    pc.oniceconnectionstatechange = () => {
+                        if (currentCall !== call) return;
+                        const st = pc.iceConnectionState;
+                        if (st === "failed" || st === "disconnected") {
+                            const now = Date.now();
+                            if (now > iceRestartCooldownUntil && activeDataConn && activeDataConn.open) {
+                                iceRestartCooldownUntil = now + 5000;
+                                notifyNativeStatus("connecting", "Riconnessione stream WebRTC...");
+                                setTimeout(() => {
+                                    if (currentCall === call && (pc.iceConnectionState === "failed" || pc.iceConnectionState === "disconnected")) {
+                                        resendStream();
+                                    }
+                                }, 1500);
+                            }
+                        } else if (st === "connected" || st === "completed") {
+                            notifyNativeStatus("ready", statusMessage);
+                        }
+                    };
+                };
+                setTimeout(attachIceMonitor, 300);
                 notifyNativeStatus("ready", statusMessage);
                 pushState(true);
             }

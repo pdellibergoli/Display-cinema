@@ -13,18 +13,21 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Lightweight loopback-only HTTP/1.1 + RFC 6455 WebSocket server (127.0.0.1) serving:
+ * Lightweight loopback-only HTTP/1.1 + non-blocking RFC 6455 WebSocket server (127.0.0.1):
  * - /sender_engine.html & /peerjs.min.js from app assets (same-origin Secure Context)
  * - /video directly from Android ContentResolver URI with full HTTP 206 Range seeking
  * - /subtitle directly from Android ContentResolver URI
- * - ws://127.0.0.1:<port>/screen (binary JPEG frames from MediaProjection)
- * - ws://127.0.0.1:<port>/audio  (binary 48kHz 16-bit mono PCM chunks from AudioPlaybackCapture)
+ * - ws://127.0.0.1:<port>/screen (latest-frame conflated binary JPEG stream, never blocks capture!)
+ * - ws://127.0.0.1:<port>/audio  (bounded-queue binary 48kHz PCM stream, never blocks AudioRecord!)
  */
 class LocalMediaServer(private val appContext: Context) {
 
@@ -41,8 +44,8 @@ class LocalMediaServer(private val appContext: Context) {
     private val running = AtomicBoolean(false)
     private var executor: ExecutorService? = null
 
-    private val screenClients = CopyOnWriteArrayList<WsClient>()
-    private val audioClients = CopyOnWriteArrayList<WsClient>()
+    private val screenClients = CopyOnWriteArrayList<AsyncWsClient>()
+    private val audioClients = CopyOnWriteArrayList<AsyncWsClient>()
 
     var port: Int = 0
         private set
@@ -81,24 +84,26 @@ class LocalMediaServer(private val appContext: Context) {
     }
 
     fun broadcastScreenFrame(jpegBytes: ByteArray) {
-        broadcastBinary(screenClients, jpegBytes)
-    }
-
-    fun broadcastAudioChunk(pcmBytes: ByteArray) {
-        broadcastBinary(audioClients, pcmBytes)
-    }
-
-    private fun broadcastBinary(clients: CopyOnWriteArrayList<WsClient>, payload: ByteArray) {
-        if (clients.isEmpty()) return
-        for (client in clients) {
-            if (!client.sendBinary(payload)) {
-                clients.remove(client)
+        if (screenClients.isEmpty()) return
+        for (client in screenClients) {
+            if (!client.enqueueLatest(jpegBytes)) {
+                screenClients.remove(client)
                 client.close()
             }
         }
     }
 
-    private fun closeAllWs(clients: CopyOnWriteArrayList<WsClient>) {
+    fun broadcastAudioChunk(pcmBytes: ByteArray) {
+        if (audioClients.isEmpty()) return
+        for (client in audioClients) {
+            if (!client.enqueueBounded(pcmBytes)) {
+                audioClients.remove(client)
+                client.close()
+            }
+        }
+    }
+
+    private fun closeAllWs(clients: CopyOnWriteArrayList<AsyncWsClient>) {
         for (client in clients) {
             client.close()
         }
@@ -171,58 +176,104 @@ class LocalMediaServer(private val appContext: Context) {
             out.write(handshake.toByteArray(Charsets.US_ASCII))
             out.flush()
 
-            val client = WsClient(socket, out)
-            val list = if (path == "/screen") screenClients else audioClients
-            // Replace stale clients on reconnect
+            val isScreen = path == "/screen"
+            val client = AsyncWsClient(socket, out, conflateLatest = isScreen)
+            val list = if (isScreen) screenClients else audioClients
             closeAllWs(list)
             list.add(client)
+            client.startSenderLoop(executor)
             true
         } catch (_: Exception) {
             false
         }
     }
 
-    private class WsClient(
+    /**
+     * Non-blocking WebSocket client:
+     * - For video (/screen): conflates into a single AtomicReference slot so slow writes drop old frames
+     *   instead of blocking ImageReader or building up latency.
+     * - For audio (/audio): bounded ring queue (max 6 chunks ~480ms) dropping oldest on overflow.
+     */
+    private class AsyncWsClient(
         private val socket: Socket,
-        private val out: OutputStream
+        private val out: OutputStream,
+        private val conflateLatest: Boolean
     ) {
-        private val lock = Any()
-        private var closed = false
+        private val closed = AtomicBoolean(false)
+        private val latestFrame = AtomicReference<ByteArray?>(null)
+        private val frameSignal = Semaphore(0)
+        private val audioQueue = ArrayBlockingQueue<ByteArray>(6)
 
-        fun sendBinary(payload: ByteArray): Boolean {
-            synchronized(lock) {
-                if (closed || socket.isClosed) return false
-                return try {
-                    val len = payload.size
-                    out.write(0x82) // FIN + Binary opcode
-                    when {
-                        len <= 125 -> out.write(len)
-                        len <= 65535 -> {
-                            out.write(126)
-                            out.write((len shr 8) and 0xFF)
-                            out.write(len and 0xFF)
+        fun startSenderLoop(pool: ExecutorService?) {
+            pool?.execute {
+                try {
+                    while (!closed.get() && !socket.isClosed) {
+                        val payload = if (conflateLatest) {
+                            frameSignal.acquire()
+                            latestFrame.getAndSet(null)
+                        } else {
+                            audioQueue.take()
                         }
-                        else -> {
-                            out.write(127)
-                            val l = len.toLong()
-                            for (shift in 56 downTo 0 step 8) {
-                                out.write(((l ushr shift) and 0xFFL).toInt())
-                            }
-                        }
+                        if (payload == null) continue
+                        if (!writeBinaryFrame(payload)) break
                     }
-                    out.write(payload)
-                    out.flush()
-                    true
                 } catch (_: Exception) {
-                    closed = true
-                    false
+                    // Interrupted or disconnected
+                } finally {
+                    close()
                 }
             }
         }
 
+        fun enqueueLatest(payload: ByteArray): Boolean {
+            if (closed.get() || socket.isClosed) return false
+            val prev = latestFrame.getAndSet(payload)
+            if (prev == null) {
+                frameSignal.release()
+            }
+            return true
+        }
+
+        fun enqueueBounded(payload: ByteArray): Boolean {
+            if (closed.get() || socket.isClosed) return false
+            if (!audioQueue.offer(payload)) {
+                audioQueue.poll()
+                audioQueue.offer(payload)
+            }
+            return true
+        }
+
+        private fun writeBinaryFrame(payload: ByteArray): Boolean {
+            return try {
+                val len = payload.size
+                out.write(0x82) // FIN + Binary opcode
+                when {
+                    len <= 125 -> out.write(len)
+                    len <= 65535 -> {
+                        out.write(126)
+                        out.write((len shr 8) and 0xFF)
+                        out.write(len and 0xFF)
+                    }
+                    else -> {
+                        out.write(127)
+                        val l = len.toLong()
+                        for (shift in 56 downTo 0 step 8) {
+                            out.write(((l ushr shift) and 0xFFL).toInt())
+                        }
+                    }
+                }
+                out.write(payload)
+                out.flush()
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
         fun close() {
-            synchronized(lock) {
-                closed = true
+            if (closed.compareAndSet(false, true)) {
+                frameSignal.release()
+                audioQueue.clear()
                 try { socket.close() } catch (_: Exception) {}
             }
         }

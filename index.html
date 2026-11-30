@@ -1870,6 +1870,16 @@
                 }
             });
 
+            peer.on("disconnected", () => {
+                if (peer && !peer.destroyed) {
+                    setTimeout(() => {
+                        if (peer && !peer.destroyed && peer.disconnected) {
+                            try { peer.reconnect(); } catch (_) {}
+                        }
+                    }, 1500);
+                }
+            });
+
             peer.on("call", (call) => {
                 if (currentCall && currentCall !== call) {
                     try { currentCall.close(); } catch (_) {}
@@ -1883,15 +1893,26 @@
                     remoteVidEl.srcObject = remoteStream;
                     document.getElementById("hudPlayerContainer").classList.add("active");
                     applyHudVisualSettings();
-                    remoteVidEl.play().catch(() => {
-                        showHudOsd("Premi OK o Audio per avviare");
-                        setHudControlsVisible(true);
+                    remoteVidEl.play().then(() => {
+                        showHudOsd(remoteTitle ? ("▶ " + remoteTitle) : "Stream connesso");
+                        setHudControlsVisible(false);
+                    }).catch(() => {
+                        // Fallback to muted autoplay so video never freezes under browser autoplay policy
+                        remoteVidEl.muted = true;
+                        applyHudVisualSettings();
+                        remoteVidEl.play().then(() => {
+                            showHudOsd("🔇 Premi ↓ → Audio per attivare l'audio", 4000);
+                            setHudControlsVisible(false);
+                        }).catch(() => {
+                            showHudOsd("Premi OK o Audio per avviare");
+                            setHudControlsVisible(true);
+                        });
                     });
-                    showHudOsd(remoteTitle ? ("▶ " + remoteTitle) : "Stream connesso");
-                    setHudControlsVisible(false);
+                    startWebRtcWatchdog(call);
                 });
                 call.on("close", () => {
                     if (currentCall === call && receiverMode === "webrtc") {
+                        stopWebRtcWatchdog();
                         exitHud(false);
                         setStatus("receiver", "error", "Trasmissione interrotta dallo smartphone.");
                     }
@@ -1902,6 +1923,54 @@
                 clearTimeout(connectTimeout);
                 setStatus("receiver", "error", "Connessione fallita (" + err.type + "). Verifica il PIN.");
             });
+        }
+
+        let webrtcWatchdogTimer = null;
+        let lastDecodedFrames = -1;
+        let stagnantChecks = 0;
+
+        function startWebRtcWatchdog(call) {
+            stopWebRtcWatchdog();
+            lastDecodedFrames = -1;
+            stagnantChecks = 0;
+
+            webrtcWatchdogTimer = setInterval(() => {
+                if (!isHudActive() || receiverMode !== "webrtc" || currentCall !== call) {
+                    stopWebRtcWatchdog();
+                    return;
+                }
+                // Check ICE connection state first
+                const pc = call.peerConnection;
+                if (pc && (pc.iceConnectionState === "failed" || pc.iceConnectionState === "disconnected")) {
+                    stagnantChecks++;
+                } else if (!remotePaused) {
+                    const q = typeof remoteVidEl.getVideoPlaybackQuality === "function"
+                        ? remoteVidEl.getVideoPlaybackQuality()
+                        : null;
+                    const frames = q ? q.totalVideoFrames : (remoteVidEl.webkitDecodedFrameCount || 0);
+                    if (frames > 0 && frames === lastDecodedFrames) {
+                        stagnantChecks++;
+                    } else {
+                        lastDecodedFrames = frames;
+                        stagnantChecks = 0;
+                    }
+                } else {
+                    stagnantChecks = 0;
+                }
+
+                // After ~8 seconds of stall while data channel is open, silently request fresh stream
+                if (stagnantChecks >= 2 && activeDataConn && activeDataConn.open) {
+                    stagnantChecks = 0;
+                    showHudOsd("Ripristino stream...", 2500);
+                    try { activeDataConn.send({ type: "cmd", action: "requestStream" }); } catch (_) {}
+                }
+            }, 4000);
+        }
+
+        function stopWebRtcWatchdog() {
+            clearInterval(webrtcWatchdogTimer);
+            webrtcWatchdogTimer = null;
+            stagnantChecks = 0;
         }
 
         function updateQuickConnectButton() {
@@ -2437,6 +2506,7 @@
         function exitHud(closeCall = true) {
             clearTimeout(controlsTimeout);
             clearTimeout(osdTimeout);
+            stopWebRtcWatchdog();
             controlsVisible = false;
             stopYouTubeOnHud();
             receiverMode = "webrtc";

@@ -25,9 +25,9 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Captures the Android screen via MediaProjection (scaled to max 600px for Meta Ray-Ban Display)
- * and internal app audio via AudioPlaybackCapture (Android 10+), pushing frames and PCM chunks
- * to LocalMediaServer WebSockets for low-latency WebRTC streaming.
+ * Captures the Android screen via MediaProjection (scaled to max 600px, ~16 fps, low-CPU JPEG)
+ * and internal app audio via AudioPlaybackCapture (Android 10+, batched 80ms PCM chunks).
+ * Non-blocking design ensures ImageReader never stalls even when switching apps or rotating.
  */
 class ScreenCaptureManager(
     private val context: Context,
@@ -97,7 +97,6 @@ class ScreenCaptureManager(
 
         val maxEdge = 600.0
         val scale = minOf(maxEdge / rawW.toDouble(), maxEdge / rawH.toDouble(), 1.0)
-        // Force even dimensions for clean video encoding
         val w = ((rawW * scale).toInt() and 0xFFFE).coerceAtLeast(160)
         val h = ((rawH * scale).toInt() and 0xFFFE).coerceAtLeast(160)
         return Triple(w, h, dpi.coerceAtLeast(120))
@@ -113,16 +112,18 @@ class ScreenCaptureManager(
         reusableBitmap?.recycle()
         reusableBitmap = null
 
-        val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+        // 4 buffers prevent starvation when Android swaps surfaces during app switching
+        val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 4)
         imageReader = reader
 
         reader.setOnImageAvailableListener({ r ->
             if (!running.get()) return@setOnImageAvailableListener
-            val image = try { r.acquireLatestImage() } catch (_: Exception) { null } ?: return@setOnImageAvailableListener
+            val image = try { r.acquireLatestImage() } catch (_: Exception) { null }
+                ?: return@setOnImageAvailableListener
             try {
                 val now = System.currentTimeMillis()
-                // Throttle to ~22 fps to keep latency low and phone cool
-                if (now - lastFrameMs < 44L) {
+                // Target ~16-18 fps (56ms interval): smooth on 600px HUD, low CPU/bandwidth
+                if (now - lastFrameMs < 56L) {
                     return@setOnImageAvailableListener
                 }
                 lastFrameMs = now
@@ -149,14 +150,14 @@ class ScreenCaptureManager(
                 }
 
                 jpegOut.reset()
-                outBmp.compress(Bitmap.CompressFormat.JPEG, 76, jpegOut)
+                outBmp.compress(Bitmap.CompressFormat.JPEG, 68, jpegOut)
                 if (outBmp !== bmp) {
                     outBmp.recycle()
                 }
+                // Non-blocking enqueue into LocalMediaServer latest-frame slot
                 onFrameEncoded(jpegOut.toByteArray())
 
-                // Periodically check orientation change (e.g. YouTube portrait <-> fullscreen landscape)
-                if (now - lastOrientationCheckMs > 1200L) {
+                if (now - lastOrientationCheckMs > 1000L) {
                     lastOrientationCheckMs = now
                     val (nw, nh, _) = computeScaledMetrics()
                     if (nw != currentWidth || nh != currentHeight) {
@@ -168,9 +169,9 @@ class ScreenCaptureManager(
                     }
                 }
             } catch (_: Exception) {
-                // Ignore transient frame errors during rotation
+                // Ignore transient frame errors during rotation/app switch
             } finally {
-                image.close()
+                try { image.close() } catch (_: Exception) {}
             }
         }, handler)
 
@@ -205,7 +206,9 @@ class ScreenCaptureManager(
             val sampleRate = 48_000
             val channelMask = AudioFormat.CHANNEL_IN_MONO
             val encoding = AudioFormat.ENCODING_PCM_16BIT
-            val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelMask, encoding).coerceAtLeast(3840)
+            // 80ms of 48kHz 16-bit mono PCM = 3840 samples = 7680 bytes (12.5 chunks/sec -> minimal WebView GC)
+            val chunkBytes = 7680
+            val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelMask, encoding).coerceAtLeast(chunkBytes * 2)
 
             val record = AudioRecord.Builder()
                 .setAudioFormat(
@@ -228,14 +231,24 @@ class ScreenCaptureManager(
             record.startRecording()
 
             val t = Thread({
-                // 20ms of 48kHz 16-bit mono PCM = 960 samples = 1920 bytes
-                val chunk = ByteArray(1920)
+                val chunk = ByteArray(chunkBytes)
                 while (running.get()) {
-                    val read = try { record.read(chunk, 0, chunk.size) } catch (_: Exception) { -1 }
-                    if (read > 0) {
-                        val copy = if (read == chunk.size) chunk.copyOf() else chunk.copyOf(read)
-                        onAudioChunk(copy)
-                    } else if (read < 0) {
+                    var offset = 0
+                    while (offset < chunk.size && running.get()) {
+                        val read = try {
+                            record.read(chunk, offset, chunk.size - offset)
+                        } catch (_: Exception) {
+                            -1
+                        }
+                        if (read <= 0) {
+                            offset = -1
+                            break
+                        }
+                        offset += read
+                    }
+                    if (offset > 0) {
+                        onAudioChunk(chunk.copyOf(offset))
+                    } else if (offset < 0) {
                         break
                     }
                 }
