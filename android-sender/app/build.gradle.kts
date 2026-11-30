@@ -5,7 +5,7 @@ plugins {
 
 val appVersionCodeProp = (project.findProperty("appVersionCode") as String?)?.toIntOrNull()
     ?: System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
-    ?: 2
+    ?: 3
 
 val appCommitProp = (project.findProperty("appCommit") as String?)
     ?: System.getenv("GITHUB_SHA")?.take(7)
@@ -20,7 +20,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = appVersionCodeProp
-        versionName = "1.1.0"
+        versionName = "1.2.0"
 
         buildConfigField("String", "BUILD_COMMIT", "\"$appCommitProp\"")
         buildConfigField("String", "GITHUB_REPO", "\"pdellibergoli/Display-cinema\"")

@@ -3,6 +3,7 @@ package com.hudcinema.sender
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Base64
 import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.FileInputStream
@@ -11,15 +12,19 @@ import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Lightweight loopback-only HTTP/1.1 server (127.0.0.1) serving:
+ * Lightweight loopback-only HTTP/1.1 + RFC 6455 WebSocket server (127.0.0.1) serving:
  * - /sender_engine.html & /peerjs.min.js from app assets (same-origin Secure Context)
  * - /video directly from Android ContentResolver URI with full HTTP 206 Range seeking
  * - /subtitle directly from Android ContentResolver URI
+ * - ws://127.0.0.1:<port>/screen (binary JPEG frames from MediaProjection)
+ * - ws://127.0.0.1:<port>/audio  (binary 48kHz 16-bit mono PCM chunks from AudioPlaybackCapture)
  */
 class LocalMediaServer(private val appContext: Context) {
 
@@ -35,6 +40,9 @@ class LocalMediaServer(private val appContext: Context) {
     private var serverSocket: ServerSocket? = null
     private val running = AtomicBoolean(false)
     private var executor: ExecutorService? = null
+
+    private val screenClients = CopyOnWriteArrayList<WsClient>()
+    private val audioClients = CopyOnWriteArrayList<WsClient>()
 
     var port: Int = 0
         private set
@@ -63,6 +71,8 @@ class LocalMediaServer(private val appContext: Context) {
 
     fun stop() {
         running.set(false)
+        closeAllWs(screenClients)
+        closeAllWs(audioClients)
         try { serverSocket?.close() } catch (_: Exception) {}
         serverSocket = null
         executor?.shutdownNow()
@@ -70,40 +80,150 @@ class LocalMediaServer(private val appContext: Context) {
         port = 0
     }
 
+    fun broadcastScreenFrame(jpegBytes: ByteArray) {
+        broadcastBinary(screenClients, jpegBytes)
+    }
+
+    fun broadcastAudioChunk(pcmBytes: ByteArray) {
+        broadcastBinary(audioClients, pcmBytes)
+    }
+
+    private fun broadcastBinary(clients: CopyOnWriteArrayList<WsClient>, payload: ByteArray) {
+        if (clients.isEmpty()) return
+        for (client in clients) {
+            if (!client.sendBinary(payload)) {
+                clients.remove(client)
+                client.close()
+            }
+        }
+    }
+
+    private fun closeAllWs(clients: CopyOnWriteArrayList<WsClient>) {
+        for (client in clients) {
+            client.close()
+        }
+        clients.clear()
+    }
+
     private fun handleClient(socket: Socket) {
-        socket.use { client ->
-            try {
-                client.soTimeout = 15_000
-                val reader = BufferedReader(InputStreamReader(BufferedInputStream(client.getInputStream())))
-                val requestLine = reader.readLine() ?: return
-                val tokens = requestLine.split(" ")
-                if (tokens.size < 2) return
-                val method = tokens[0].uppercase()
-                val rawPath = tokens[1]
-                val path = rawPath.substringBefore("?")
+        var keepOpenForWs = false
+        try {
+            socket.soTimeout = 15_000
+            val reader = BufferedReader(InputStreamReader(BufferedInputStream(socket.getInputStream())))
+            val requestLine = reader.readLine() ?: return
+            val tokens = requestLine.split(" ")
+            if (tokens.size < 2) return
+            val method = tokens[0].uppercase()
+            val rawPath = tokens[1]
+            val path = rawPath.substringBefore("?")
 
-                val headers = HashMap<String, String>()
-                while (true) {
-                    val line = reader.readLine() ?: break
-                    if (line.isEmpty()) break
-                    val colon = line.indexOf(':')
-                    if (colon > 0) {
-                        val key = line.substring(0, colon).trim().lowercase()
-                        val value = line.substring(colon + 1).trim()
-                        headers[key] = value
+            val headers = HashMap<String, String>()
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (line.isEmpty()) break
+                val colon = line.indexOf(':')
+                if (colon > 0) {
+                    val key = line.substring(0, colon).trim().lowercase()
+                    val value = line.substring(colon + 1).trim()
+                    headers[key] = value
+                }
+            }
+
+            val wsKey = headers["sec-websocket-key"]
+            if (!wsKey.isNullOrBlank() && (path == "/screen" || path == "/audio")) {
+                if (upgradeWebSocket(socket, wsKey, path)) {
+                    keepOpenForWs = true
+                }
+                return
+            }
+
+            val out = socket.getOutputStream()
+            when (path) {
+                "/", "/sender_engine.html" -> serveAsset(out, "sender_engine.html", "text/html; charset=utf-8", method == "HEAD")
+                "/peerjs.min.js" -> serveAsset(out, "peerjs.min.js", "application/javascript; charset=utf-8", method == "HEAD")
+                "/video" -> serveVideo(out, headers["range"], method == "HEAD")
+                "/subtitle" -> serveSubtitle(out, method == "HEAD")
+                else -> sendSimpleResponse(out, 404, "Not Found", "text/plain", "Not Found".toByteArray())
+            }
+        } catch (_: Exception) {
+            // Socket close / broken pipe on seek abort is normal for HTML5 <video>
+        } finally {
+            if (!keepOpenForWs) {
+                try { socket.close() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun upgradeWebSocket(socket: Socket, wsKey: String, path: String): Boolean {
+        return try {
+            socket.soTimeout = 0
+            socket.tcpNoDelay = true
+            val sha1 = MessageDigest.getInstance("SHA-1")
+                .digest((wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray(Charsets.UTF_8))
+            val accept = Base64.encodeToString(sha1, Base64.NO_WRAP)
+            val handshake = buildString {
+                append("HTTP/1.1 101 Switching Protocols\r\n")
+                append("Upgrade: websocket\r\n")
+                append("Connection: Upgrade\r\n")
+                append("Sec-WebSocket-Accept: $accept\r\n\r\n")
+            }
+            val out = socket.getOutputStream()
+            out.write(handshake.toByteArray(Charsets.US_ASCII))
+            out.flush()
+
+            val client = WsClient(socket, out)
+            val list = if (path == "/screen") screenClients else audioClients
+            // Replace stale clients on reconnect
+            closeAllWs(list)
+            list.add(client)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private class WsClient(
+        private val socket: Socket,
+        private val out: OutputStream
+    ) {
+        private val lock = Any()
+        private var closed = false
+
+        fun sendBinary(payload: ByteArray): Boolean {
+            synchronized(lock) {
+                if (closed || socket.isClosed) return false
+                return try {
+                    val len = payload.size
+                    out.write(0x82) // FIN + Binary opcode
+                    when {
+                        len <= 125 -> out.write(len)
+                        len <= 65535 -> {
+                            out.write(126)
+                            out.write((len shr 8) and 0xFF)
+                            out.write(len and 0xFF)
+                        }
+                        else -> {
+                            out.write(127)
+                            val l = len.toLong()
+                            for (shift in 56 downTo 0 step 8) {
+                                out.write(((l ushr shift) and 0xFFL).toInt())
+                            }
+                        }
                     }
+                    out.write(payload)
+                    out.flush()
+                    true
+                } catch (_: Exception) {
+                    closed = true
+                    false
                 }
+            }
+        }
 
-                val out = client.getOutputStream()
-                when (path) {
-                    "/", "/sender_engine.html" -> serveAsset(out, "sender_engine.html", "text/html; charset=utf-8", method == "HEAD")
-                    "/peerjs.min.js" -> serveAsset(out, "peerjs.min.js", "application/javascript; charset=utf-8", method == "HEAD")
-                    "/video" -> serveVideo(out, headers["range"], method == "HEAD")
-                    "/subtitle" -> serveSubtitle(out, method == "HEAD")
-                    else -> sendSimpleResponse(out, 404, "Not Found", "text/plain", "Not Found".toByteArray())
-                }
-            } catch (_: Exception) {
-                // Socket close / broken pipe on seek abort is normal for HTML5 <video>
+        fun close() {
+            synchronized(lock) {
+                closed = true
+                try { socket.close() } catch (_: Exception) {}
             }
         }
     }

@@ -40,7 +40,8 @@ data class StreamUiState(
     val glassesConnected: Boolean = false,
     val localAudioMuted: Boolean = true,
     val qualityMode: String = "600p", // "600p" | "high"
-    val activeSourceMode: String = "webrtc" // "webrtc" | "youtube"
+    val activeSourceMode: String = "webrtc", // "webrtc" | "youtube" | "screen"
+    val screenMirroring: Boolean = false
 )
 
 object StreamingEngine {
@@ -131,6 +132,58 @@ object StreamingEngine {
         }
     }
 
+    fun broadcastScreenFrame(jpegBytes: ByteArray) {
+        mediaServer?.broadcastScreenFrame(jpegBytes)
+    }
+
+    fun broadcastAudioChunk(pcmBytes: ByteArray) {
+        mediaServer?.broadcastAudioChunk(pcmBytes)
+    }
+
+    fun onScreenMirrorStarted() {
+        val port = mediaServer?.port ?: return
+        queuedYouTube = null
+        _state.update {
+            it.copy(
+                screenMirroring = true,
+                activeSourceMode = "screen",
+                title = "Schermo Smartphone",
+                paused = false,
+                statusLevel = "ready",
+                statusText = if (it.glassesConnected) {
+                    "Trasmissione schermo attiva! Apri YouTube o qualsiasi app."
+                } else {
+                    "Mirroring pronto! Connetti gli occhiali con PIN ${it.pin} e apri YouTube."
+                }
+            )
+        }
+        evalJs("window.HudEngine && window.HudEngine.startScreenMirroring($port);")
+    }
+
+    fun onScreenMirrorStopped() {
+        val wasMirroring = _state.value.screenMirroring
+        if (!wasMirroring) return
+        _state.update {
+            it.copy(
+                screenMirroring = false,
+                activeSourceMode = if (it.activeSourceMode == "screen") "webrtc" else it.activeSourceMode,
+                statusLevel = "ready",
+                statusText = "Trasmissione schermo fermata."
+            )
+        }
+        evalJs("window.HudEngine && window.HudEngine.stopScreenMirroring();")
+    }
+
+    fun onScreenMirrorError(message: String) {
+        _state.update {
+            it.copy(
+                screenMirroring = false,
+                statusLevel = "error",
+                statusText = message
+            )
+        }
+    }
+
     fun regeneratePin() {
         val app = appContext ?: return
         val nextPin = Random.nextInt(1000, 10000).toString()
@@ -143,13 +196,16 @@ object StreamingEngine {
     fun selectVideo(uri: Uri) {
         val app = appContext ?: return
         val server = mediaServer ?: return
+        if (_state.value.screenMirroring) {
+            CinemaStreamingService.stopScreenCapture(app)
+        }
         val name = LocalMediaServer.queryDisplayName(app, uri)
         val title = name.substringBeforeLast('.')
         server.videoUri = uri
         server.videoFileName = name
         queuedYouTube = null
 
-        _state.update { it.copy(videoName = name, title = title, activeSourceMode = "webrtc") }
+        _state.update { it.copy(videoName = name, title = title, activeSourceMode = "webrtc", screenMirroring = false) }
         val url = "http://127.0.0.1:${server.port}/video?v=${System.currentTimeMillis()}"
         evalJs("window.HudEngine && window.HudEngine.loadVideo(${JSONObject.quote(url)}, ${JSONObject.quote(title)});")
         CinemaStreamingService.startOrUpdate(app)
@@ -169,12 +225,16 @@ object StreamingEngine {
     fun sendYouTube(rawInput: String, optionalTitle: String = ""): Boolean {
         val info = extractYouTubeInfo(rawInput) ?: return false
         val app = appContext ?: return false
+        if (_state.value.screenMirroring) {
+            CinemaStreamingService.stopScreenCapture(app)
+        }
         val label = optionalTitle.ifBlank { "YouTube • ${info.videoId}" }
 
         _state.update {
             it.copy(
                 title = label,
                 activeSourceMode = "youtube",
+                screenMirroring = false,
                 statusLevel = if (it.glassesConnected) "ready" else "connecting",
                 statusText = if (it.glassesConnected) {
                     "YouTube inviato agli occhiali (${info.videoId})!"

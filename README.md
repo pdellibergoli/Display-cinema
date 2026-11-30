@@ -36,7 +36,8 @@ While the Web App is active on the glasses, Meta AI can invoke built-in page too
 ## 2. Android Sender App (`android-sender/`)
 
 ### Key Features
-- **Direct YouTube Playback (1-tap Share)**: From the official YouTube Android app, tap **Share → HUD Cinema Sender** (or paste any `youtube.com`, `youtu.be`, `Shorts`, or `Live` link). The video plays directly inside the glasses' `600×600` HUD with zero video re-encoding on the phone, while your phone and lockscreen notification act as a full remote control.
+- **Native Screen Mirroring + Internal Audio (`MediaProjection` + `AudioPlaybackCapture`)**: Cast your authenticated official YouTube app, Twitch, browser, or any non-DRM app directly to the Meta Ray-Ban Display (`600px` scaled with automatic portrait/landscape rotation and internal Android 10+ audio capture).
+- **Direct YouTube Playback (1-tap Share)**: From the official YouTube Android app, tap **Share → HUD Cinema Sender** (or paste any `youtube.com`, `youtu.be`, `Shorts`, or `Live` link). The video plays directly inside the glasses' `600×600` HUD when allowed by YouTube embed playback, while your phone and lockscreen notification act as a remote control.
 - **Automatic In-App Updates from GitHub**: On startup (or via the **Aggiorna** button), the app checks `version.json` on the `latest` GitHub Release, downloads the updated APK with live progress, and launches Android's installer for seamless in-place upgrades (preserving your saved PIN and signing certificate).
 - **Screen-Off Background Streaming**: Runs a `mediaPlayback` `ForegroundService` with `PARTIAL_WAKE_LOCK` and `WifiLock` so you can lock your phone and put it in your pocket.
 - **Lockscreen & Notification Controls**: `-15s`, `Play/Pause`, `+15s`, and `Stop` directly from the Android notification shade and lockscreen.

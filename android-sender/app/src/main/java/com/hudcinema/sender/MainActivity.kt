@@ -1,9 +1,12 @@
 package com.hudcinema.sender
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.GradientDrawable
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -32,6 +35,29 @@ class MainActivity : AppCompatActivity() {
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* optional: foreground service still runs */ }
+
+    private val audioPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        // Proceed with MediaProjection consent regardless (video works even if audio denied)
+        launchScreenCaptureConsent()
+    }
+
+    private val screenCaptureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            CinemaStreamingService.startScreenCapture(applicationContext, result.resultCode, data)
+            Toast.makeText(
+                this,
+                "Trasmissione schermo avviata! Ora apri YouTube sul telefono.",
+                Toast.LENGTH_LONG
+            ).show()
+        } else {
+            Toast.makeText(this, "Trasmissione schermo annullata.", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     private val videoPickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -127,6 +153,29 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun toggleScreenMirroring() {
+        if (StreamingEngine.state.value.screenMirroring) {
+            CinemaStreamingService.stopScreenCapture(applicationContext)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                return
+            }
+        }
+        launchScreenCaptureConsent()
+    }
+
+    private fun launchScreenCaptureConsent() {
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
+    }
+
     private fun setupControls() {
         binding.btnCheckUpdate.setOnClickListener {
             checkForGitHubUpdate(silent = false)
@@ -145,6 +194,10 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnNewPin.setOnClickListener {
             StreamingEngine.regeneratePin()
+        }
+
+        binding.btnScreenMirror.setOnClickListener {
+            toggleScreenMirroring()
         }
 
         binding.btnSendYoutube.setOnClickListener {
@@ -307,6 +360,22 @@ class MainActivity : AppCompatActivity() {
                     binding.tvPin.text = st.pin
                     binding.tvStatus.text = st.statusText
                     updateStatusDot(st.statusLevel)
+
+                    if (st.screenMirroring) {
+                        binding.btnScreenMirror.text = "⏹ Ferma Trasmissione Schermo"
+                        binding.btnScreenMirror.backgroundTintList =
+                            ContextCompat.getColorStateList(this@MainActivity, R.color.danger)
+                        binding.btnScreenMirror.setTextColor(
+                            ContextCompat.getColor(this@MainActivity, R.color.text_primary)
+                        )
+                    } else {
+                        binding.btnScreenMirror.text = "▶ Avvia Trasmissione Schermo + Audio"
+                        binding.btnScreenMirror.backgroundTintList =
+                            ContextCompat.getColorStateList(this@MainActivity, R.color.accent)
+                        binding.btnScreenMirror.setTextColor(
+                            ContextCompat.getColor(this@MainActivity, R.color.bg_black)
+                        )
+                    }
 
                     if (st.videoName.isNotBlank()) {
                         binding.tvVideoName.text = st.videoName

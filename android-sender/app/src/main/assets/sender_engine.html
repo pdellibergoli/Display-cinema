@@ -17,11 +17,17 @@
             align-items: center;
             justify-content: center;
         }
-        video {
+        video, canvas#screenCanvas {
             width: 100%;
             height: 100%;
             object-fit: contain;
             background: #000000;
+        }
+        canvas#screenCanvas {
+            display: none;
+        }
+        canvas#screenCanvas.active {
+            display: block;
         }
         #placeholder {
             position: absolute;
@@ -72,19 +78,22 @@
     </style>
 </head>
 <body>
-    <div id="placeholder">Anteprima video pronta</div>
+    <div id="placeholder">Anteprima pronta</div>
     <div id="ytBanner">
         <div class="yt-tag">YOUTUBE DIRETTO</div>
         <div id="ytBannerTitle" class="yt-title">In riproduzione sugli occhiali</div>
         <div class="yt-sub">Telecomando attivo • Zero consumo codifica sul telefono</div>
     </div>
+    <canvas id="screenCanvas" width="600" height="338"></canvas>
     <video id="video" playsinline preload="metadata"></video>
 
     <script>
         /* =========================================================================
            HUD CINEMA ANDROID SENDER ENGINE
-           Speaks the exact same PeerJS + JSON DataChannel protocol as index.html
-           on Meta Ray-Ban Display (both local WebRTC movies & direct YouTube mode).
+           Supports 3 streaming modes to Meta Ray-Ban Display (index.html):
+           1. "webrtc"  : Local MP4/MKV/WebM file + SRT/VTT subtitles (screen-off)
+           2. "screen"  : Native Android MediaProjection (600px canvas) + internal audio PCM -> WebRTC
+           3. "youtube" : Direct YouTube IFrame remote control
            ========================================================================= */
         const PREFIX = "hud-meta-cinema-";
         const PEER_CONFIG = {
@@ -99,6 +108,8 @@
         };
 
         const videoEl = document.getElementById("video");
+        const screenCanvas = document.getElementById("screenCanvas");
+        const screenCtx = screenCanvas.getContext("2d", { alpha: false });
         const placeholderEl = document.getElementById("placeholder");
         const ytBannerEl = document.getElementById("ytBanner");
         const ytBannerTitleEl = document.getElementById("ytBannerTitle");
@@ -108,10 +119,11 @@
         let currentCall = null;
         let currentPin = "";
         let currentTitle = "";
-        let senderMode = "webrtc"; // "webrtc" | "youtube"
-        let pendingYouTube = null; // { videoId, startSeconds, title }
+        let senderMode = "webrtc"; // "webrtc" | "youtube" | "screen"
+        let pendingYouTube = null;
         let ytState = { title: "", currentTime: 0, duration: 0, paused: false };
 
+        // Local video audio routing
         let localAudioMuted = true;
         let qualityMode = "600p";
         let audioCtx = null;
@@ -120,6 +132,15 @@
         let subtitleCues = [];
         let lastSentSubtitle = "";
         let lastStatePushAt = 0;
+
+        // Screen mirroring (MediaProjection + AudioPlaybackCapture via loopback WebSockets)
+        let screenWs = null;
+        let audioWs = null;
+        let screenAudioCtx = null;
+        let screenAudioDest = null;
+        let nextAudioTime = 0;
+        let screenStream = null;
+        let decodingFrame = false;
 
         function notifyNativeStatus(state, message) {
             if (window.CinemaBridge) {
@@ -142,6 +163,14 @@
                     ytState.currentTime || 0,
                     ytState.duration || 0,
                     Boolean(ytState.paused),
+                    connected
+                );
+            } else if (senderMode === "screen") {
+                window.CinemaBridge.onPlaybackState(
+                    "Schermo Smartphone",
+                    0,
+                    0,
+                    false,
                     connected
                 );
             } else {
@@ -174,18 +203,20 @@
                     try { activeDataConn.close(); } catch (_) {}
                 }
                 activeDataConn = conn;
-                notifyNativeStatus("ready", "Ray-Ban Display connessi! Avvio riproduzione...");
+                notifyNativeStatus("ready", "Ray-Ban Display connessi! Avvio stream...");
 
                 conn.on("open", () => {
                     notifyNativePlayback();
-                    if (senderMode === "youtube" && pendingYouTube) {
+                    if (senderMode === "screen" && screenStream) {
+                        callPeerWithStream(conn.peer, screenStream, "Trasmissione schermo attiva verso Ray-Ban Display!");
+                    } else if (senderMode === "youtube" && pendingYouTube) {
                         sendData({ type: "youtube_load", ...pendingYouTube });
                         notifyNativeStatus("ready", "YouTube avviato sui Ray-Ban Display!");
                     } else if (videoEl.src) {
                         pushState(true);
-                        initiateCall(conn.peer);
+                        initiateVideoCall(conn.peer);
                     } else {
-                        sendData({ type: "info", message: "Occhiali collegati: scegli un film o un link YouTube!" });
+                        sendData({ type: "info", message: "Occhiali collegati: avvia Trasmetti Schermo o scegli un film!" });
                     }
                 });
 
@@ -210,7 +241,126 @@
             });
         }
 
+        /* ================= NATIVE ANDROID SCREEN MIRRORING (MediaProjection + Audio) ================= */
+        function startScreenMirroring(serverPort) {
+            stopScreenMirroringInternal();
+            senderMode = "screen";
+            pendingYouTube = null;
+            currentTitle = "Schermo Smartphone";
+
+            videoEl.pause();
+            videoEl.style.display = "none";
+            ytBannerEl.classList.remove("active");
+            placeholderEl.style.display = "none";
+            screenCanvas.classList.add("active");
+
+            // Paint initial frame so captureStream() emits a live video track immediately
+            screenCtx.fillStyle = "#000000";
+            screenCtx.fillRect(0, 0, screenCanvas.width, screenCanvas.height);
+
+            // Prepare Web Audio destination for internal Android PCM audio (48kHz mono, muted locally)
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (AudioCtx) {
+                    if (!screenAudioCtx) {
+                        screenAudioCtx = new AudioCtx({ sampleRate: 48000 });
+                        screenAudioDest = screenAudioCtx.createMediaStreamDestination();
+                    }
+                    if (screenAudioCtx.state === "suspended") {
+                        screenAudioCtx.resume().catch(() => {});
+                    }
+                    nextAudioTime = screenAudioCtx.currentTime + 0.05;
+                }
+            } catch (_) {}
+
+            // Connect loopback WebSocket for live JPEG frames
+            screenWs = new WebSocket("ws://127.0.0.1:" + serverPort + "/screen");
+            screenWs.binaryType = "blob";
+            screenWs.onmessage = (ev) => {
+                if (decodingFrame || senderMode !== "screen") return;
+                decodingFrame = true;
+                createImageBitmap(ev.data).then((bmp) => {
+                    if (screenCanvas.width !== bmp.width || screenCanvas.height !== bmp.height) {
+                        screenCanvas.width = bmp.width;
+                        screenCanvas.height = bmp.height;
+                    }
+                    screenCtx.drawImage(bmp, 0, 0, bmp.width, bmp.height);
+                    bmp.close();
+                    decodingFrame = false;
+                }).catch(() => {
+                    decodingFrame = false;
+                });
+            };
+
+            // Connect loopback WebSocket for internal Android 48kHz 16-bit mono PCM audio
+            audioWs = new WebSocket("ws://127.0.0.1:" + serverPort + "/audio");
+            audioWs.binaryType = "arraybuffer";
+            audioWs.onmessage = (ev) => {
+                if (senderMode !== "screen" || !screenAudioCtx || !screenAudioDest) return;
+                try {
+                    if (screenAudioCtx.state === "suspended") {
+                        screenAudioCtx.resume().catch(() => {});
+                    }
+                    const int16 = new Int16Array(ev.data);
+                    if (int16.length === 0) return;
+                    const buffer = screenAudioCtx.createBuffer(1, int16.length, 48000);
+                    const ch = buffer.getChannelData(0);
+                    for (let i = 0; i < int16.length; i++) {
+                        ch[i] = int16[i] / 32768.0;
+                    }
+                    const src = screenAudioCtx.createBufferSource();
+                    src.buffer = buffer;
+                    src.connect(screenAudioDest);
+
+                    const now = screenAudioCtx.currentTime;
+                    if (nextAudioTime < now + 0.015 || nextAudioTime > now + 0.22) {
+                        nextAudioTime = now + 0.045;
+                    }
+                    src.start(nextAudioTime);
+                    nextAudioTime += buffer.duration;
+                } catch (_) {}
+            };
+
+            const canvasStream = screenCanvas.captureStream(25);
+            const tracks = [...canvasStream.getVideoTracks()];
+            if (screenAudioDest) {
+                tracks.push(...screenAudioDest.stream.getAudioTracks());
+            }
+            screenStream = new MediaStream(tracks);
+
+            if (activeDataConn && activeDataConn.open) {
+                callPeerWithStream(activeDataConn.peer, screenStream, "Trasmissione schermo attiva verso Ray-Ban Display!");
+            } else {
+                notifyNativeStatus("ready", "Mirroring pronto! Connetti gli occhiali con PIN " + currentPin + " e apri YouTube.");
+            }
+            notifyNativePlayback();
+        }
+
+        function stopScreenMirroring() {
+            stopScreenMirroringInternal();
+            if (senderMode === "screen") {
+                senderMode = "webrtc";
+                if (currentCall) { try { currentCall.close(); } catch (_) {} currentCall = null; }
+                videoEl.style.display = "block";
+                placeholderEl.style.display = videoEl.src ? "none" : "block";
+            }
+            notifyNativePlayback();
+        }
+
+        function stopScreenMirroringInternal() {
+            if (screenWs) { try { screenWs.close(); } catch (_) {} screenWs = null; }
+            if (audioWs) { try { audioWs.close(); } catch (_) {} audioWs = null; }
+            if (screenStream) {
+                try { screenStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+                screenStream = null;
+            }
+            screenCanvas.classList.remove("active");
+            decodingFrame = false;
+        }
+
+        /* ================= YOUTUBE DIRECT MODE ================= */
         function sendYouTube(videoId, startSeconds, title) {
+            stopScreenMirroringInternal();
             senderMode = "youtube";
             pendingYouTube = {
                 videoId: String(videoId || ""),
@@ -221,6 +371,7 @@
             ytState = { title: currentTitle, currentTime: pendingYouTube.startSeconds, duration: 0, paused: false };
 
             videoEl.pause();
+            videoEl.style.display = "none";
             if (currentCall) {
                 try { currentCall.close(); } catch (_) {}
                 currentCall = null;
@@ -238,6 +389,7 @@
             notifyNativePlayback();
         }
 
+        /* ================= LOCAL VIDEO FILE STREAMING ================= */
         function ensureAudioRouting() {
             try {
                 const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -280,7 +432,7 @@
 
         function applyBitrate() {
             if (!currentCall || !currentCall.peerConnection) return;
-            const maxBitrate = qualityMode === "600p" ? 1400000 : 4000000;
+            const maxBitrate = qualityMode === "600p" ? 1500000 : 4000000;
             currentCall.peerConnection.getSenders().forEach(sender => {
                 if (sender.track && sender.track.kind === "video") {
                     const params = sender.getParameters();
@@ -288,7 +440,7 @@
                         params.encodings = [{}];
                     }
                     params.encodings[0].maxBitrate = maxBitrate;
-                    if (qualityMode === "600p") {
+                    if (senderMode === "webrtc" && qualityMode === "600p") {
                         params.encodings[0].scaleResolutionDownBy =
                             videoEl.videoWidth > 720 ? Math.max(1, videoEl.videoWidth / 600) : 1;
                     } else {
@@ -300,9 +452,11 @@
         }
 
         function loadVideo(url, title) {
+            stopScreenMirroringInternal();
             senderMode = "webrtc";
             pendingYouTube = null;
             ytBannerEl.classList.remove("active");
+            videoEl.style.display = "block";
             currentTitle = title || "Film";
             placeholderEl.style.display = "none";
             videoEl.src = url;
@@ -313,7 +467,7 @@
                 pushState(true);
                 notifyNativePlayback();
                 if (activeDataConn && activeDataConn.open) {
-                    initiateCall(activeDataConn.peer);
+                    initiateVideoCall(activeDataConn.peer);
                 }
             };
             videoEl.addEventListener("loadeddata", onReady);
@@ -338,7 +492,19 @@
             }
         }
 
-        function initiateCall(remotePeerId) {
+        function callPeerWithStream(remotePeerId, outStream, statusMessage) {
+            if (currentCall) {
+                try { currentCall.close(); } catch (_) {}
+            }
+            currentCall = peer.call(remotePeerId, outStream);
+            if (currentCall) {
+                setTimeout(applyBitrate, 1200);
+                notifyNativeStatus("ready", statusMessage);
+                pushState(true);
+            }
+        }
+
+        function initiateVideoCall(remotePeerId) {
             const rawStream = videoEl.captureStream
                 ? videoEl.captureStream(30)
                 : (videoEl.mozCaptureStream ? videoEl.mozCaptureStream(30) : null);
@@ -354,31 +520,27 @@
                     ...audioDestNode.stream.getAudioTracks()
                 ]);
             }
-
-            if (currentCall) {
-                try { currentCall.close(); } catch (_) {}
-            }
-            currentCall = peer.call(remotePeerId, outStream);
-            if (currentCall) {
-                setTimeout(applyBitrate, 1200);
-                notifyNativeStatus("ready", "Trasmissione attiva verso Ray-Ban Display!");
-                pushState(true);
-            }
+            callPeerWithStream(remotePeerId, outStream, "Trasmissione attiva verso Ray-Ban Display!");
         }
 
         function resendStream() {
             if (!activeDataConn || !activeDataConn.open) return;
+            if (senderMode === "screen" && screenStream) {
+                callPeerWithStream(activeDataConn.peer, screenStream, "Trasmissione schermo riavviata!");
+                return;
+            }
             if (senderMode === "youtube" && pendingYouTube) {
                 sendData({ type: "youtube_load", ...pendingYouTube });
                 notifyNativeStatus("ready", "YouTube reinviato agli occhiali!");
                 return;
             }
             if (videoEl.src) {
-                initiateCall(activeDataConn.peer);
+                initiateVideoCall(activeDataConn.peer);
             }
         }
 
         function togglePlay() {
+            if (senderMode === "screen") return;
             if (senderMode === "youtube") {
                 sendData({ type: "youtube_cmd", action: "togglePlay" });
                 return;
@@ -395,6 +557,7 @@
         }
 
         function playVideo() {
+            if (senderMode === "screen") return;
             if (senderMode === "youtube") {
                 sendData({ type: "youtube_cmd", action: "play" });
                 return;
@@ -407,6 +570,7 @@
         }
 
         function pauseVideo() {
+            if (senderMode === "screen") return;
             if (senderMode === "youtube") {
                 sendData({ type: "youtube_cmd", action: "pause" });
                 return;
@@ -418,6 +582,7 @@
         }
 
         function seekDelta(seconds) {
+            if (senderMode === "screen") return;
             if (senderMode === "youtube") {
                 sendData({ type: "youtube_cmd", action: "seek", delta: seconds });
                 return;
@@ -430,6 +595,7 @@
         }
 
         function seekToFraction(fraction) {
+            if (senderMode === "screen") return;
             if (senderMode === "youtube") {
                 if (ytState.duration > 0) {
                     sendData({ type: "youtube_cmd", action: "seekTo", time: fraction * ytState.duration });
@@ -499,10 +665,10 @@
             lastStatePushAt = now;
             sendData({
                 type: "state",
-                title: currentTitle || "Film",
-                currentTime: videoEl.currentTime || 0,
-                duration: isFinite(videoEl.duration) ? videoEl.duration : 0,
-                paused: videoEl.paused,
+                title: senderMode === "screen" ? "Schermo Smartphone" : (currentTitle || "Film"),
+                currentTime: senderMode === "screen" ? 0 : (videoEl.currentTime || 0),
+                duration: senderMode === "screen" ? 0 : (isFinite(videoEl.duration) ? videoEl.duration : 0),
+                paused: senderMode === "screen" ? false : videoEl.paused,
                 source: "android"
             });
         }
@@ -549,7 +715,7 @@
         }
 
         videoEl.addEventListener("timeupdate", () => {
-            if (senderMode === "youtube") return;
+            if (senderMode !== "webrtc") return;
             syncSubtitle(videoEl.currentTime || 0);
             pushState(false);
             notifyNativePlayback();
@@ -563,6 +729,8 @@
             loadVideo,
             loadSubtitleUrl,
             sendYouTube,
+            startScreenMirroring,
+            stopScreenMirroring,
             togglePlay,
             playVideo,
             pauseVideo,

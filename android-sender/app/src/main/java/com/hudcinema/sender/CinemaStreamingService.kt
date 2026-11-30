@@ -1,5 +1,6 @@
 package com.hudcinema.sender
 
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,6 +9,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.projection.MediaProjectionManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
@@ -17,13 +19,15 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 
 /**
- * ForegroundService keeping local HTTP Range streaming + WebRTC alive when the phone
- * screen is turned off or the user switches apps, with lockscreen playback controls.
+ * ForegroundService keeping local HTTP Range streaming, MediaProjection screen mirroring
+ * (+ AudioPlaybackCapture internal audio), and WebRTC alive in background / lockscreen.
  */
 class CinemaStreamingService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var screenCaptureManager: ScreenCaptureManager? = null
+    private var mediaProjectionActive = false
 
     override fun onCreate() {
         super.onCreate()
@@ -35,32 +39,104 @@ class CinemaStreamingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_START_SCREEN_CAPTURE -> {
+                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+                val dataIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA)
+                }
+
+                // Android 14+ requires startForeground with MEDIA_PROJECTION BEFORE getMediaProjection()
+                mediaProjectionActive = true
+                promoteForeground(includeMediaProjection = true)
+
+                if (resultCode == Activity.RESULT_OK && dataIntent != null) {
+                    startScreenProjection(resultCode, dataIntent)
+                } else {
+                    mediaProjectionActive = false
+                    promoteForeground(includeMediaProjection = false)
+                }
+                return START_STICKY
+            }
+            ACTION_STOP_SCREEN_CAPTURE -> {
+                stopScreenProjection()
+                promoteForeground(includeMediaProjection = false)
+                return START_STICKY
+            }
             ACTION_TOGGLE_PLAY -> StreamingEngine.togglePlay()
             ACTION_SEEK_BACK -> StreamingEngine.seekDelta(-15)
             ACTION_SEEK_FWD -> StreamingEngine.seekDelta(15)
             ACTION_STOP -> {
+                stopScreenProjection()
                 StreamingEngine.shutdown()
                 stopSelf()
                 return START_NOT_STICKY
             }
         }
 
+        promoteForeground(includeMediaProjection = mediaProjectionActive)
+        return START_STICKY
+    }
+
+    private fun promoteForeground(includeMediaProjection: Boolean) {
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceCompat.startForeground(
-                this,
-                NOTIF_ID,
-                notification,
+            val type = if (includeMediaProjection) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            } else {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            )
+            }
+            ServiceCompat.startForeground(this, NOTIF_ID, notification, type)
         } else {
             startForeground(NOTIF_ID, notification)
         }
-        return START_STICKY
+    }
+
+    private fun startScreenProjection(resultCode: Int, dataIntent: Intent) {
+        try {
+            screenCaptureManager?.stop()
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            val projection = mpm.getMediaProjection(resultCode, dataIntent)
+            if (projection == null) {
+                mediaProjectionActive = false
+                StreamingEngine.onScreenMirrorError("Impossibile avviare la cattura schermo.")
+                return
+            }
+
+            val manager = ScreenCaptureManager(
+                context = applicationContext,
+                onFrameEncoded = { jpeg -> StreamingEngine.broadcastScreenFrame(jpeg) },
+                onAudioChunk = { pcm -> StreamingEngine.broadcastAudioChunk(pcm) },
+                onStopped = {
+                    mediaProjectionActive = false
+                    StreamingEngine.onScreenMirrorStopped()
+                    promoteForeground(includeMediaProjection = false)
+                }
+            )
+            screenCaptureManager = manager
+            manager.start(projection)
+            StreamingEngine.onScreenMirrorStarted()
+            promoteForeground(includeMediaProjection = true)
+        } catch (e: Exception) {
+            mediaProjectionActive = false
+            StreamingEngine.onScreenMirrorError("Errore mirroring: ${e.message}")
+            promoteForeground(includeMediaProjection = false)
+        }
+    }
+
+    private fun stopScreenProjection() {
+        mediaProjectionActive = false
+        screenCaptureManager?.stop()
+        screenCaptureManager = null
+        StreamingEngine.onScreenMirrorStopped()
     }
 
     override fun onDestroy() {
         isRunning = false
+        stopScreenProjection()
         releaseLocks()
         super.onDestroy()
     }
@@ -72,7 +148,7 @@ class CinemaStreamingService : Service() {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HudCinema::StreamingWakeLock").apply {
                 setReferenceCounted(false)
-                acquire(6 * 60 * 60 * 1000L) // up to 6 hours safety cap
+                acquire(6 * 60 * 60 * 1000L)
             }
         } catch (_: Exception) {}
 
@@ -125,28 +201,40 @@ class CinemaStreamingService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val title = if (st.title.isNotBlank()) st.title else "HUD Cinema • PIN ${st.pin}"
-        val timeText = if (st.durationSec > 0) {
-            "${StreamingEngine.formatTime(st.currentTimeSec)} / ${StreamingEngine.formatTime(st.durationSec)}"
-        } else {
-            st.statusText
-        }
-        val connTag = if (st.glassesConnected) "Occhiali connessi • " else "PIN ${st.pin} • "
-        val playLabel = if (st.paused) "Play" else "Pausa"
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notif_cinema)
-            .setContentTitle(title)
-            .setContentText(connTag + timeText)
             .setContentIntent(openAppIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .addAction(0, "-15s", servicePendingIntent(ACTION_SEEK_BACK, 1))
-            .addAction(0, playLabel, servicePendingIntent(ACTION_TOGGLE_PLAY, 2))
-            .addAction(0, "+15s", servicePendingIntent(ACTION_SEEK_FWD, 3))
-            .addAction(0, "Stop", servicePendingIntent(ACTION_STOP, 4))
-            .build()
+
+        if (st.screenMirroring) {
+            val connTag = if (st.glassesConnected) "Occhiali connessi • " else "PIN ${st.pin} • "
+            builder
+                .setContentTitle("Trasmissione Schermo → Ray-Ban Display")
+                .setContentText(connTag + "Apri YouTube o qualsiasi app sul telefono")
+                .addAction(0, "Ferma Schermo", servicePendingIntent(ACTION_STOP_SCREEN_CAPTURE, 5))
+                .addAction(0, "Stop", servicePendingIntent(ACTION_STOP, 4))
+        } else {
+            val title = if (st.title.isNotBlank()) st.title else "HUD Cinema • PIN ${st.pin}"
+            val timeText = if (st.durationSec > 0) {
+                "${StreamingEngine.formatTime(st.currentTimeSec)} / ${StreamingEngine.formatTime(st.durationSec)}"
+            } else {
+                st.statusText
+            }
+            val connTag = if (st.glassesConnected) "Occhiali connessi • " else "PIN ${st.pin} • "
+            val playLabel = if (st.paused) "Play" else "Pausa"
+
+            builder
+                .setContentTitle(title)
+                .setContentText(connTag + timeText)
+                .addAction(0, "-15s", servicePendingIntent(ACTION_SEEK_BACK, 1))
+                .addAction(0, playLabel, servicePendingIntent(ACTION_TOGGLE_PLAY, 2))
+                .addAction(0, "+15s", servicePendingIntent(ACTION_SEEK_FWD, 3))
+                .addAction(0, "Stop", servicePendingIntent(ACTION_STOP, 4))
+        }
+
+        return builder.build()
     }
 
     private fun servicePendingIntent(action: String, reqCode: Int): PendingIntent {
@@ -169,6 +257,10 @@ class CinemaStreamingService : Service() {
         private const val ACTION_SEEK_FWD = "com.hudcinema.sender.SEEK_FWD"
         private const val ACTION_STOP = "com.hudcinema.sender.STOP"
         private const val ACTION_REFRESH = "com.hudcinema.sender.REFRESH"
+        private const val ACTION_START_SCREEN_CAPTURE = "com.hudcinema.sender.START_SCREEN_CAPTURE"
+        private const val ACTION_STOP_SCREEN_CAPTURE = "com.hudcinema.sender.STOP_SCREEN_CAPTURE"
+        private const val EXTRA_RESULT_CODE = "result_code"
+        private const val EXTRA_RESULT_DATA = "result_data"
 
         @Volatile
         private var isRunning = false
@@ -181,6 +273,25 @@ class CinemaStreamingService : Service() {
                 action = ACTION_REFRESH
             }
             ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun startScreenCapture(context: Context, resultCode: Int, data: Intent) {
+            val intent = Intent(context, CinemaStreamingService::class.java).apply {
+                action = ACTION_START_SCREEN_CAPTURE
+                putExtra(EXTRA_RESULT_CODE, resultCode)
+                putExtra(EXTRA_RESULT_DATA, data)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stopScreenCapture(context: Context) {
+            if (!isRunning) return
+            val intent = Intent(context, CinemaStreamingService::class.java).apply {
+                action = ACTION_STOP_SCREEN_CAPTURE
+            }
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {}
         }
 
         fun refreshNotificationIfRunning(context: Context) {

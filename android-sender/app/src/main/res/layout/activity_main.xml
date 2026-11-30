@@ -200,6 +200,44 @@
                     app:strokeColor="@color/border" />
             </LinearLayout>
 
+            <!-- Native Screen Mirroring Card (YouTube app, Twitch, Browser) -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="14dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="📺 TRASMETTI SCHERMO (YOUTUBE / APP)"
+                    android:textColor="@color/accent"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    android:letterSpacing="0.05" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnScreenMirror"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="10dp"
+                    android:text="▶ Avvia Trasmissione Schermo + Audio"
+                    android:textColor="@color/bg_black"
+                    android:textStyle="bold"
+                    app:backgroundTint="@color/accent"
+                    app:cornerRadius="12dp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="Perfetto per l'app YouTube ufficiale già autenticata (senza blocco anti-bot), Twitch o browser. Ruota il telefono in orizzontale per il 16:9 sugli occhiali."
+                    android:textColor="@color/text_muted"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
             <!-- YouTube Direct Card -->
             <LinearLayout
                 android:layout_width="match_parent"
